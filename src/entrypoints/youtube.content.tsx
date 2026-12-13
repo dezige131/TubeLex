@@ -14,6 +14,7 @@ import {
   getSettings,
   getVideoAICache,
   onStorageChanges,
+  recordSavedWordEncounters,
   toggleSavedWord,
   updateSettings,
 } from '../lib/storage';
@@ -52,6 +53,7 @@ interface AppState {
   aiBatchLoading: boolean;
   aiSingleLoadingLemma: string | null;
   aiNotice: string | null;
+  positioningMode: boolean;
 }
 
 class TubeLexStore {
@@ -82,6 +84,7 @@ class TubeLexStore {
       aiBatchLoading: false,
       aiSingleLoadingLemma: null,
       aiNotice: null,
+      positioningMode: false,
     };
   }
 
@@ -243,6 +246,7 @@ class TubeLexStore {
       timeline: [],
       aiMap: {},
       aiNotice: null,
+      positioningMode: false,
       seekGeneration: this.state.seekGeneration + 1,
     });
 
@@ -281,6 +285,8 @@ class TubeLexStore {
         aiMap: cachedAI,
       });
       this.recomputeVocabulary();
+      // Silently append this video's context to any already-saved words that appear here
+      void this.syncSavedWordEncounters(outcome.track, cachedAI);
     } catch (err) {
       if (token !== this.activeLoadToken) return;
       this.setState({
@@ -324,15 +330,53 @@ class TubeLexStore {
     void this.updateUserSettings({ floatingPosition: pos });
   };
 
+  setPositioningMode = (active: boolean) => {
+    if (active && !this.state.settings.floatingEnabled) {
+      void this.updateUserSettings({ floatingEnabled: true });
+    }
+    this.setState({ positioningMode: active });
+  };
+
+  togglePositioningMode = () => {
+    this.setPositioningMode(!this.state.positioningMode);
+  };
+
   markKnown = async (lemma: string) => {
     const nextKnown = await addKnownWords([lemma]);
     this.setState({ knownWords: nextKnown });
     this.recomputeVocabulary();
   };
 
+  private async syncSavedWordEncounters(
+    track: SubtitleTrackResult,
+    aiMap: Record<string, AIWordExplanation>,
+  ) {
+    if (!this.dictEngine || this.state.savedLemmas.size === 0) return;
+    const matches = this.dictEngine.findSavedWordMatches(track.cues, this.state.savedLemmas);
+    if (matches.length === 0) return;
+
+    const { updatedCount, list } = await recordSavedWordEncounters(
+      matches.map((m) => ({
+        lemma: m.lemma,
+        videoId: track.videoId,
+        videoTitle: track.videoTitle,
+        sentence: m.sentence,
+        timestampSec: Math.floor(m.startMs / 1000),
+        aiMeaning: aiMap[m.lemma]?.meaning,
+      })),
+    );
+
+    if (updatedCount > 0) {
+      this.setState({
+        savedWords: list,
+        savedLemmas: new Set(list.map((w) => w.lemma.toLowerCase())),
+      });
+    }
+  }
+
   toggleSaveWord = async (item: VideoVocabItem, occ?: WordOccurrence) => {
     const { track } = this.state;
-    const record: SavedWordRecord = {
+    const { list } = await toggleSavedWord({
       lemma: item.lemma,
       phonetic: item.entry.phonetic,
       translation: item.entry.translation,
@@ -343,8 +387,7 @@ class TubeLexStore {
       videoTitle: track?.videoTitle || document.title.replace(/\s*-\s*YouTube$/, ''),
       timestampSec: Math.floor((occ?.startMs ?? item.firstStartMs) / 1000),
       savedAt: Date.now(),
-    };
-    const { list } = await toggleSavedWord(record);
+    });
     this.setState({
       savedWords: list,
       savedLemmas: new Set(list.map((w) => w.lemma.toLowerCase())),
@@ -374,6 +417,7 @@ class TubeLexStore {
         aiNotice: `已完成 ${Object.keys(merged).length} 个生词的语境精析并缓存到本地`,
       });
       this.recomputeVocabulary();
+      if (this.state.track) void this.syncSavedWordEncounters(this.state.track, merged);
     } catch (err) {
       this.setState({
         aiNotice: err instanceof Error ? err.message : 'AI 精析失败',
@@ -402,6 +446,7 @@ class TubeLexStore {
       );
       this.setState({ aiMap: merged });
       this.recomputeVocabulary();
+      if (this.state.track) void this.syncSavedWordEncounters(this.state.track, merged);
     } catch (err) {
       this.setState({
         aiNotice: err instanceof Error ? err.message : 'AI 精解失败',
@@ -441,6 +486,8 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
       aiBatchLoading={s.aiBatchLoading}
       aiSingleLoadingLemma={s.aiSingleLoadingLemma}
       aiNotice={s.aiNotice}
+      positioningMode={s.positioningMode}
+      onTogglePositioningMode={store.togglePositioningMode}
       onUpdateSettings={store.updateUserSettings}
       onRefresh={() => s.videoId && store.loadVideo(s.videoId, true)}
       onSeek={store.seekTo}
@@ -455,7 +502,7 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
 
 const FloatingApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
   const s = useTubeLexStore(store);
-  if (s.status !== 'ready') return null;
+  if (s.status !== 'ready' && !s.positioningMode) return null;
   return (
     <FloatingStrip
       items={s.items}
@@ -466,9 +513,17 @@ const FloatingApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
       settings={s.settings}
       isDark={s.isDark}
       savedLemmas={s.savedLemmas}
+      positioningMode={s.positioningMode}
+      onExitPositioningMode={() => store.setPositioningMode(false)}
       onMarkKnown={store.markKnown}
       onToggleSave={store.toggleSaveWord}
       onUpdatePosition={store.updateFloatingPosition}
+      onTogglePositionLock={(locked) =>
+        store.updateUserSettings({
+          floatingPositionLocked:
+            typeof locked === 'boolean' ? locked : !s.settings.floatingPositionLocked,
+        })
+      }
       onHideFloating={() => store.updateUserSettings({ floatingEnabled: false })}
       onHoverPauseChange={store.handleHoverPauseChange}
     />

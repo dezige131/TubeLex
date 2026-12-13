@@ -11,6 +11,24 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+select {
+  color-scheme: light;
+}
+
+option {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+.dark select {
+  color-scheme: dark;
+}
+
+.dark option {
+  background-color: #1c1c22;
+  color: #f4f4f6;
+}
+
 .tl-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;

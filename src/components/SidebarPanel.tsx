@@ -9,6 +9,7 @@ import {
   EyeOff,
   Layers,
   Moon,
+  Move,
   RefreshCw,
   Search,
   Settings,
@@ -53,6 +54,8 @@ interface SidebarPanelProps {
   aiBatchLoading: boolean;
   aiSingleLoadingLemma: string | null;
   aiNotice?: string | null;
+  positioningMode: boolean;
+  onTogglePositioningMode: () => void;
   onUpdateSettings: (patch: Partial<UserSettings>) => void;
   onRefresh: () => void;
   onSeek: (startMs: number) => void;
@@ -88,6 +91,8 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   aiBatchLoading,
   aiSingleLoadingLemma,
   aiNotice,
+  positioningMode,
+  onTogglePositioningMode,
   onUpdateSettings,
   onRefresh,
   onSeek,
@@ -236,7 +241,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   }
 
   return (
-    <div className={isDark ? 'dark' : ''}>
+    <div className={isDark ? 'dark' : ''} style={{ colorScheme: isDark ? 'dark' : 'light' }}>
       <div className="mb-3 rounded-2xl border border-slate-200/90 bg-white text-slate-900 shadow-sm overflow-hidden dark:bg-[#16161a] dark:border-white/[0.09] dark:text-zinc-100 transition-colors">
         {/* Top Brand Header */}
         <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-gradient-to-r from-slate-50/90 via-white to-rose-50/40 dark:from-[#1b1b20] dark:via-[#18181c] dark:to-rose-950/20 border-b border-slate-200/70 dark:border-white/[0.07]">
@@ -297,6 +302,18 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               ) : (
                 <EyeOff className="w-3.5 h-3.5" />
               )}
+            </button>
+            <button
+              type="button"
+              onClick={onTogglePositioningMode}
+              title={positioningMode ? '完成悬浮窗位置调整' : '在视频画面上拖动调整悬浮窗位置'}
+              className={`p-1.5 rounded-lg transition-colors ${
+                positioningMode
+                  ? 'text-white bg-rose-500 shadow-sm'
+                  : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+              }`}
+            >
+              <Move className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -601,11 +618,26 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           onUpdateSettings({ sortMode: e.target.value as SortMode })
                         }
                         title="排序方式"
-                        className="px-2 py-1.5 rounded-lg text-[11.5px] font-medium bg-slate-100/90 dark:bg-white/[0.06] text-slate-700 dark:text-zinc-200 border border-transparent focus:border-rose-400/60 focus:outline-none cursor-pointer"
+                        className="px-2 py-1.5 rounded-lg text-[11.5px] font-medium bg-slate-100/90 dark:bg-[#23232b] text-slate-700 dark:text-zinc-200 border border-slate-200/70 dark:border-white/10 focus:border-rose-400/60 focus:outline-none cursor-pointer"
                       >
-                        <option value="order">按出场</option>
-                        <option value="frequency">按频次</option>
-                        <option value="difficulty">按难度</option>
+                        <option
+                          value="order"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按出场
+                        </option>
+                        <option
+                          value="frequency"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按频次
+                        </option>
+                        <option
+                          value="difficulty"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按难度
+                        </option>
                       </select>
                       {aiEnabled && items.length > 0 && (
                         <button

@@ -5,7 +5,81 @@ import type {
   BackupPayload,
   SavedWordRecord,
   UserSettings,
+  WordContextSource,
 } from './types';
+
+const MAX_CONTEXTS_PER_WORD = 10;
+const MAX_SEEN_VIDEO_IDS = 120;
+
+/**
+ * Normalize legacy single-source SavedWordRecord into multi-video contexts format seamlessly.
+ */
+export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma: string }): SavedWordRecord {
+  const lemma = raw.lemma.trim().toLowerCase();
+  const savedAt = raw.savedAt ?? Date.now();
+
+  let contexts: WordContextSource[] = [];
+  if (Array.isArray(raw.contexts) && raw.contexts.length > 0) {
+    // Deduplicate by videoId (keep newest)
+    const seen = new Set<string>();
+    for (const ctx of [...raw.contexts].sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))) {
+      const key = ctx.videoId || `${ctx.sentence}:${ctx.timestampSec}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      contexts.push({
+        videoId: ctx.videoId || '',
+        videoTitle: ctx.videoTitle || 'YouTube Video',
+        sentence: ctx.sentence || '',
+        timestampSec: Math.max(0, Math.floor(ctx.timestampSec || 0)),
+        aiMeaning: ctx.aiMeaning,
+        addedAt: ctx.addedAt || savedAt,
+      });
+    }
+    contexts = contexts.slice(0, MAX_CONTEXTS_PER_WORD);
+  } else if (raw.videoId || raw.sentence) {
+    contexts = [
+      {
+        videoId: raw.videoId || '',
+        videoTitle: raw.videoTitle || 'YouTube Video',
+        sentence: raw.sentence || '',
+        timestampSec: Math.max(0, Math.floor(raw.timestampSec || 0)),
+        aiMeaning: raw.aiMeaning,
+        addedAt: savedAt,
+      },
+    ];
+  }
+
+  const primary = contexts[0];
+  const seenSet = new Set<string>(
+    Array.isArray(raw.seenVideoIds) ? raw.seenVideoIds.filter(Boolean) : [],
+  );
+  for (const ctx of contexts) {
+    if (ctx.videoId) seenSet.add(ctx.videoId);
+  }
+  const seenVideoIds = Array.from(seenSet).slice(-MAX_SEEN_VIDEO_IDS);
+  const encounterCount = Math.max(
+    raw.encounterCount ?? 0,
+    seenVideoIds.length,
+    contexts.length,
+    1,
+  );
+
+  return {
+    lemma,
+    phonetic: raw.phonetic ?? '',
+    translation: raw.translation ?? '',
+    aiMeaning: raw.aiMeaning ?? primary?.aiMeaning,
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    sentence: primary?.sentence ?? raw.sentence ?? '',
+    videoId: primary?.videoId ?? raw.videoId ?? '',
+    videoTitle: primary?.videoTitle ?? raw.videoTitle ?? '',
+    timestampSec: primary?.timestampSec ?? Math.max(0, Math.floor(raw.timestampSec ?? 0)),
+    savedAt,
+    contexts,
+    encounterCount,
+    seenVideoIds,
+  };
+}
 
 function mergeSettings(raw: Partial<UserSettings> | undefined): UserSettings {
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
@@ -73,26 +147,174 @@ export async function setKnownWords(words: string[]): Promise<Set<string>> {
 
 export async function getSavedWords(): Promise<SavedWordRecord[]> {
   const res = await browser.storage.local.get(STORAGE_KEYS.SAVED_WORDS);
-  const list = (res[STORAGE_KEYS.SAVED_WORDS] as SavedWordRecord[] | undefined) ?? [];
-  return list.sort((a, b) => b.savedAt - a.savedAt);
+  const rawList = (res[STORAGE_KEYS.SAVED_WORDS] as Array<Partial<SavedWordRecord> & { lemma: string }> | undefined) ?? [];
+  return rawList.map(normalizeSavedWordRecord).sort((a, b) => b.savedAt - a.savedAt);
 }
 
 export async function toggleSavedWord(
-  record: SavedWordRecord,
+  record: Partial<SavedWordRecord> & { lemma: string },
 ): Promise<{ saved: boolean; list: SavedWordRecord[] }> {
   const list = await getSavedWords();
-  const key = record.lemma.toLowerCase();
+  const key = record.lemma.trim().toLowerCase();
   const existingIdx = list.findIndex((item) => item.lemma.toLowerCase() === key);
   let saved = false;
   if (existingIdx >= 0) {
     list.splice(existingIdx, 1);
     saved = false;
   } else {
-    list.unshift({ ...record, lemma: key, savedAt: Date.now() });
+    list.unshift(normalizeSavedWordRecord({ ...record, lemma: key, savedAt: Date.now() }));
     saved = true;
   }
   await browser.storage.local.set({ [STORAGE_KEYS.SAVED_WORDS]: list });
   return { saved, list };
+}
+
+export interface EncounterUpdateInput {
+  lemma: string;
+  videoId: string;
+  videoTitle: string;
+  sentence: string;
+  timestampSec: number;
+  aiMeaning?: string;
+}
+
+/**
+ * Pure helper to merge new video encounters into existing saved word records.
+ * Deduplicates strictly by videoId so refreshing/rewatching the same video never double-counts.
+ */
+export function mergeSavedWordEncounters(
+  list: SavedWordRecord[],
+  encounters: EncounterUpdateInput[],
+  now: number = Date.now(),
+): { changed: boolean; updatedCount: number; list: SavedWordRecord[] } {
+  if (encounters.length === 0 || list.length === 0) {
+    return { changed: false, updatedCount: 0, list };
+  }
+
+  const byLemma = new Map<string, EncounterUpdateInput>();
+  for (const enc of encounters) {
+    const key = enc.lemma.trim().toLowerCase();
+    if (key && enc.videoId && !byLemma.has(key)) {
+      byLemma.set(key, { ...enc, lemma: key });
+    }
+  }
+
+  let changed = false;
+  let updatedCount = 0;
+
+  const nextList = list.map((raw) => {
+    const record = normalizeSavedWordRecord(raw);
+    const enc = byLemma.get(record.lemma);
+    if (!enc) return record;
+
+    const seenSet = new Set(record.seenVideoIds ?? []);
+    const existingCtxIdx = record.contexts.findIndex((c) => c.videoId === enc.videoId);
+
+    // If this video was already recorded, only update aiMeaning if newly enriched
+    if (existingCtxIdx >= 0 || seenSet.has(enc.videoId)) {
+      if (existingCtxIdx >= 0 && enc.aiMeaning && !record.contexts[existingCtxIdx]?.aiMeaning) {
+        const nextContexts = [...record.contexts];
+        const target = nextContexts[existingCtxIdx]!;
+        nextContexts[existingCtxIdx] = { ...target, aiMeaning: enc.aiMeaning };
+        changed = true;
+        return normalizeSavedWordRecord({
+          ...record,
+          aiMeaning: record.aiMeaning || enc.aiMeaning,
+          contexts: nextContexts,
+        });
+      }
+      return record;
+    }
+
+    // New distinct video encounter! Prepend context (capped) & increment encounterCount
+    const newCtx: WordContextSource = {
+      videoId: enc.videoId,
+      videoTitle: enc.videoTitle || 'YouTube Video',
+      sentence: enc.sentence,
+      timestampSec: Math.max(0, Math.floor(enc.timestampSec)),
+      aiMeaning: enc.aiMeaning,
+      addedAt: now,
+    };
+
+    const nextContexts = [newCtx, ...record.contexts].slice(0, MAX_CONTEXTS_PER_WORD);
+    seenSet.add(enc.videoId);
+    const nextSeen = Array.from(seenSet).slice(-MAX_SEEN_VIDEO_IDS);
+
+    changed = true;
+    updatedCount += 1;
+
+    return {
+      ...record,
+      aiMeaning: enc.aiMeaning || record.aiMeaning,
+      sentence: newCtx.sentence,
+      videoId: newCtx.videoId,
+      videoTitle: newCtx.videoTitle,
+      timestampSec: newCtx.timestampSec,
+      contexts: nextContexts,
+      encounterCount: Math.max(record.encounterCount + 1, nextSeen.length, nextContexts.length),
+      seenVideoIds: nextSeen,
+    };
+  });
+
+  return { changed, updatedCount, list: nextList };
+}
+
+export async function recordSavedWordEncounters(
+  encounters: EncounterUpdateInput[],
+): Promise<{ updatedCount: number; list: SavedWordRecord[] }> {
+  const current = await getSavedWords();
+  const res = mergeSavedWordEncounters(current, encounters);
+  if (res.changed) {
+    await browser.storage.local.set({ [STORAGE_KEYS.SAVED_WORDS]: res.list });
+  }
+  return { updatedCount: res.updatedCount, list: res.list };
+}
+
+export async function removeSavedWordContext(
+  lemma: string,
+  videoId: string,
+): Promise<SavedWordRecord[]> {
+  const list = await getSavedWords();
+  const key = lemma.trim().toLowerCase();
+  const next: SavedWordRecord[] = [];
+
+  for (const item of list) {
+    if (item.lemma.toLowerCase() !== key) {
+      next.push(item);
+      continue;
+    }
+    const remainingContexts = item.contexts.filter((c) => c.videoId !== videoId);
+    if (remainingContexts.length === 0) {
+      // If user removed the only remaining context, keep word with empty context or drop?
+      // Keeping the word itself (just clearing context) prevents accidental loss of the word.
+      next.push({
+        ...item,
+        sentence: '',
+        videoId: '',
+        videoTitle: '',
+        timestampSec: 0,
+        contexts: [],
+        encounterCount: 0,
+        seenVideoIds: (item.seenVideoIds ?? []).filter((id) => id !== videoId),
+      });
+    } else {
+      const primary = remainingContexts[0]!;
+      const nextSeen = (item.seenVideoIds ?? []).filter((id) => id !== videoId);
+      next.push({
+        ...item,
+        sentence: primary.sentence,
+        videoId: primary.videoId,
+        videoTitle: primary.videoTitle,
+        timestampSec: primary.timestampSec,
+        contexts: remainingContexts,
+        encounterCount: Math.max(remainingContexts.length, nextSeen.length),
+        seenVideoIds: nextSeen,
+      });
+    }
+  }
+
+  await browser.storage.local.set({ [STORAGE_KEYS.SAVED_WORDS]: next });
+  return next;
 }
 
 export async function removeSavedWord(lemma: string): Promise<SavedWordRecord[]> {
@@ -161,8 +383,12 @@ export function onStorageChanges(handlers: {
     }
     const savedChange = changes[STORAGE_KEYS.SAVED_WORDS];
     if (savedChange && handlers.onSavedWords) {
-      const list = (savedChange.newValue as SavedWordRecord[] | undefined) ?? [];
-      handlers.onSavedWords([...list].sort((a, b) => b.savedAt - a.savedAt));
+      const list =
+        (savedChange.newValue as Array<Partial<SavedWordRecord> & { lemma: string }> | undefined) ??
+        [];
+      handlers.onSavedWords(
+        list.map(normalizeSavedWordRecord).sort((a, b) => b.savedAt - a.savedAt),
+      );
     }
   };
   browser.storage.onChanged.addListener(listener);
@@ -192,7 +418,11 @@ export async function restoreBackupPayload(payload: BackupPayload): Promise<void
   const nextKnown = Array.isArray(payload.knownWords)
     ? Array.from(new Set(payload.knownWords.map((w) => String(w).trim().toLowerCase()).filter(Boolean)))
     : [];
-  const nextSaved = Array.isArray(payload.savedWords) ? payload.savedWords : [];
+  const nextSaved = Array.isArray(payload.savedWords)
+    ? payload.savedWords
+        .filter((w) => w && typeof w.lemma === 'string' && w.lemma.trim())
+        .map(normalizeSavedWordRecord)
+    : [];
   await browser.storage.local.set({
     [STORAGE_KEYS.SETTINGS]: nextSettings,
     [STORAGE_KEYS.KNOWN_WORDS]: nextKnown,
@@ -213,23 +443,65 @@ export function buildYouTubeTimestampUrl(videoId: string, seconds: number): stri
   return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&t=${sec}s`;
 }
 
-export function exportSavedWordsToCSV(words: SavedWordRecord[]): string {
-  const header = ['Word', 'Phonetic', 'Meaning', 'AI Context Meaning', 'Example Sentence', 'Tags', 'Video Title', 'YouTube Link'];
-  const rows = words.map((w) => [
-    w.lemma,
-    w.phonetic ? `/${w.phonetic}/` : '',
-    w.translation,
-    w.aiMeaning ?? '',
-    w.sentence,
-    w.tags.join(' '),
-    w.videoTitle,
-    buildYouTubeTimestampUrl(w.videoId, w.timestampSec),
-  ]);
+export function pickPrimaryContext(
+  word: SavedWordRecord,
+  preferredVideoId?: string,
+): WordContextSource | null {
+  if (word.contexts.length === 0) {
+    if (!word.sentence && !word.videoId) return null;
+    return {
+      videoId: word.videoId,
+      videoTitle: word.videoTitle,
+      sentence: word.sentence,
+      timestampSec: word.timestampSec,
+      aiMeaning: word.aiMeaning,
+      addedAt: word.savedAt,
+    };
+  }
+  if (preferredVideoId) {
+    const matched = word.contexts.find((c) => c.videoId === preferredVideoId);
+    if (matched) return matched;
+  }
+  return word.contexts[0] ?? null;
+}
+
+export function exportSavedWordsToCSV(
+  words: SavedWordRecord[],
+  preferredVideoId?: string,
+): string {
+  const header = [
+    'Word',
+    'Phonetic',
+    'Meaning',
+    'AI Context Meaning',
+    'Video Count',
+    'Example Sentence',
+    'Tags',
+    'Video Title',
+    'YouTube Link',
+  ];
+  const rows = words.map((w) => {
+    const ctx = pickPrimaryContext(w, preferredVideoId);
+    return [
+      w.lemma,
+      w.phonetic ? `/${w.phonetic}/` : '',
+      w.translation,
+      ctx?.aiMeaning ?? w.aiMeaning ?? '',
+      String(w.encounterCount),
+      ctx?.sentence ?? w.sentence,
+      w.tags.join(' '),
+      ctx?.videoTitle ?? w.videoTitle,
+      ctx?.videoId ? buildYouTubeTimestampUrl(ctx.videoId, ctx.timestampSec) : '',
+    ];
+  });
   const lines = [header, ...rows].map((row) => row.map(escapeCsvCell).join(','));
   return '\uFEFF' + lines.join('\n');
 }
 
-export function exportSavedWordsToAnkiTSV(words: SavedWordRecord[]): string {
+export function exportSavedWordsToAnkiTSV(
+  words: SavedWordRecord[],
+  preferredVideoId?: string,
+): string {
   // Tab-separated format ready for Anki import (Front \t Back \t Tags)
   const cleanTab = (s: string) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
   const lines = [
@@ -238,11 +510,30 @@ export function exportSavedWordsToAnkiTSV(words: SavedWordRecord[]): string {
     '#tags column:3',
     ...words.map((w) => {
       const front = `<b>${cleanTab(w.lemma)}</b>${w.phonetic ? ` <span style="color:#64748b">/${cleanTab(w.phonetic)}/</span>` : ''}`;
-      const meaning = w.aiMeaning
-        ? `<div><b>[语境]</b> ${cleanTab(w.aiMeaning)}</div><div style="color:#64748b;font-size:0.9em">${cleanTab(w.translation)}</div>`
+      const primary = pickPrimaryContext(w, preferredVideoId);
+      const aiText = primary?.aiMeaning ?? w.aiMeaning;
+      const meaning = aiText
+        ? `<div><b>[语境]</b> ${cleanTab(aiText)}</div><div style="color:#64748b;font-size:0.9em">${cleanTab(w.translation)}</div>`
         : `<div>${cleanTab(w.translation)}</div>`;
-      const url = buildYouTubeTimestampUrl(w.videoId, w.timestampSec);
-      const back = `${meaning}<br><div style="margin-top:6px;font-style:italic">${cleanTab(w.sentence)}</div><div style="margin-top:4px;font-size:0.85em"><a href="${url}">${cleanTab(w.videoTitle)} (${Math.floor(w.timestampSec)}s)</a></div>`;
+
+      // Include up to 2 example sentences (prioritizing filtered video if active)
+      const orderedContexts = preferredVideoId
+        ? [
+            ...w.contexts.filter((c) => c.videoId === preferredVideoId),
+            ...w.contexts.filter((c) => c.videoId !== preferredVideoId),
+          ]
+        : w.contexts;
+      const contextBlocks = (orderedContexts.length > 0 ? orderedContexts.slice(0, 2) : primary ? [primary] : [])
+        .map((ctx) => {
+          const url = ctx.videoId ? buildYouTubeTimestampUrl(ctx.videoId, ctx.timestampSec) : '';
+          const linkHtml = url
+            ? `<div style="margin-top:2px;font-size:0.82em"><a href="${url}">${cleanTab(ctx.videoTitle)} (${Math.floor(ctx.timestampSec)}s)</a></div>`
+            : '';
+          return `<div style="margin-top:6px;font-style:italic">${cleanTab(ctx.sentence)}</div>${linkHtml}`;
+        })
+        .join('');
+
+      const back = `${meaning}${contextBlocks}`;
       const tags = ['TubeLex', ...w.tags].join(' ');
       return `${front}\t${back}\t${tags}`;
     }),

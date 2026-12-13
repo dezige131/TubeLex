@@ -96,17 +96,33 @@ export interface AIWordExplanation {
   updatedAt: number;
 }
 
+export interface WordContextSource {
+  videoId: string;
+  videoTitle: string;
+  sentence: string;
+  timestampSec: number;
+  aiMeaning?: string;
+  addedAt: number;
+}
+
 export interface SavedWordRecord {
   lemma: string;
   phonetic: string;
   translation: string;
   aiMeaning?: string;
   tags: ExamTag[];
+  /** Latest context fields kept synced with contexts[0] for backward compatibility */
   sentence: string;
   videoId: string;
   videoTitle: string;
   timestampSec: number;
   savedAt: number;
+  /** All distinct video contexts where this saved word appeared (newest first, capped) */
+  contexts: WordContextSource[];
+  /** Total distinct videos in which this saved word has been encountered */
+  encounterCount: number;
+  /** Distinct videoIds already counted (prevents duplicate counting on refresh) */
+  seenVideoIds?: string[];
 }
 
 export interface AIConfig {
@@ -135,8 +151,9 @@ export interface UserSettings {
   floatingEnabled: boolean;
   floatingLingerMs: number;       // default 4000
   floatingMaxCards: number;       // default 3
-  autoPauseOnHover: boolean;      // default true
+  autoPauseOnHover: boolean; // default true
   floatingPosition: FloatingPosition;
+  floatingPositionLocked: boolean;
   ai: AIConfig;
 }
 

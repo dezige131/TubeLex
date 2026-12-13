@@ -1,16 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { browser } from 'wxt/browser';
 import {
+  ArrowUpDown,
   BookMarked,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  Film,
+  Filter,
+  Layers,
+  Lock,
   Monitor,
   Moon,
+  Move,
   Plus,
   RotateCcw,
   Search,
@@ -18,11 +26,13 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Unlock,
   Upload,
   Volume2,
   X,
 } from 'lucide-react';
 import { ExamTagBadges } from '../../components/Badge';
+import { WordbookReview } from '../../components/WordbookReview';
 import { testAIConnection } from '../../lib/ai';
 import { playPronunciation } from '../../lib/audio';
 import {
@@ -47,8 +57,10 @@ import {
   getKnownWords,
   getSavedWords,
   getSettings,
+  pickPrimaryContext,
   removeKnownWord,
   removeSavedWord,
+  removeSavedWordContext,
   restoreBackupPayload,
   updateSettings,
 } from '../../lib/storage';
@@ -61,6 +73,19 @@ import type {
 } from '../../lib/types';
 
 type OptionsTab = 'wordbook' | 'known' | 'settings' | 'ai' | 'backup';
+type WordbookTagFilter = 'all' | 'untagged' | ExamTag;
+type WordbookSort = 'recent' | 'encounters' | 'alpha';
+
+const WORDBOOK_TAG_FILTERS: { id: WordbookTagFilter; label: string }[] = [
+  { id: 'all', label: '全部' },
+  { id: 'cet4', label: '四级' },
+  { id: 'cet6', label: '六级' },
+  { id: 'ky', label: '考研' },
+  { id: 'ielts', label: '雅思' },
+  { id: 'toefl', label: '托福' },
+  { id: 'gre', label: 'GRE' },
+  { id: 'untagged', label: '无考纲词' },
+];
 
 const AI_PRESETS = [
   { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
@@ -92,8 +117,13 @@ export default function OptionsApp() {
   const [isDark, setIsDark] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Wordbook & Known search/input
+  // Wordbook & Known search/filter/sort state
   const [wordbookQuery, setWordbookQuery] = useState('');
+  const [wordbookTagFilter, setWordbookTagFilter] = useState<WordbookTagFilter>('all');
+  const [wordbookVideoFilter, setWordbookVideoFilter] = useState<string>('all');
+  const [wordbookSort, setWordbookSort] = useState<WordbookSort>('recent');
+  const [wordbookReviewing, setWordbookReviewing] = useState(false);
+  const [expandedLemmas, setExpandedLemmas] = useState<Set<string>>(() => new Set());
   const [knownQuery, setKnownQuery] = useState('');
   const [knownBatchInput, setKnownBatchInput] = useState('');
 
@@ -135,24 +165,145 @@ export default function OptionsApp() {
     return () => mq.removeEventListener('change', onChange);
   }, [settings.theme]);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+  }, [isDark]);
+
   const patchSettings = async (patch: Partial<UserSettings>, notice?: string) => {
     const next = await updateSettings(patch);
     setSettings(next);
     if (notice) showToast(notice);
   };
 
+  // Aggregate all distinct source videos across saved words for the video filter dropdown
+  const videoFilterOptions = useMemo(() => {
+    const map = new Map<string, { videoId: string; title: string; count: number; latestAt: number }>();
+    for (const w of savedWords) {
+      const seenForWord = new Set<string>();
+      for (const ctx of w.contexts) {
+        if (!ctx.videoId || seenForWord.has(ctx.videoId)) continue;
+        seenForWord.add(ctx.videoId);
+        const existing = map.get(ctx.videoId);
+        if (existing) {
+          existing.count += 1;
+          existing.latestAt = Math.max(existing.latestAt, ctx.addedAt);
+        } else {
+          map.set(ctx.videoId, {
+            videoId: ctx.videoId,
+            title: ctx.videoTitle || ctx.videoId,
+            count: 1,
+            latestAt: ctx.addedAt,
+          });
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || b.latestAt - a.latestAt);
+  }, [savedWords]);
+
+  // Reset video filter if the selected video no longer exists after deletions
+  useEffect(() => {
+    if (
+      wordbookVideoFilter !== 'all' &&
+      !videoFilterOptions.some((v) => v.videoId === wordbookVideoFilter)
+    ) {
+      setWordbookVideoFilter('all');
+    }
+  }, [wordbookVideoFilter, videoFilterOptions]);
+
+  // Words scoped by selected video (used to calculate dynamic exam-tag counts)
+  const videoScopedSaved = useMemo(() => {
+    if (wordbookVideoFilter === 'all') return savedWords;
+    return savedWords.filter((w) => w.contexts.some((c) => c.videoId === wordbookVideoFilter));
+  }, [savedWords, wordbookVideoFilter]);
+
+  const tagFilterCounts = useMemo(() => {
+    const counts: Record<WordbookTagFilter, number> = {
+      all: videoScopedSaved.length,
+      untagged: 0,
+      zk: 0,
+      gk: 0,
+      cet4: 0,
+      cet6: 0,
+      ky: 0,
+      ielts: 0,
+      toefl: 0,
+      gre: 0,
+      oxford: 0,
+    };
+    const coreTags: ExamTag[] = ['cet4', 'cet6', 'ky', 'ielts', 'toefl', 'gre'];
+    for (const w of videoScopedSaved) {
+      let matchedCore = false;
+      for (const t of coreTags) {
+        if (w.tags.includes(t)) {
+          counts[t] += 1;
+          matchedCore = true;
+        }
+      }
+      if (!matchedCore) counts.untagged += 1;
+    }
+    return counts;
+  }, [videoScopedSaved]);
+
   const filteredSaved = useMemo(() => {
     const q = wordbookQuery.trim().toLowerCase();
-    if (!q) return savedWords;
-    return savedWords.filter(
-      (w) =>
-        w.lemma.toLowerCase().includes(q) ||
-        w.translation.toLowerCase().includes(q) ||
-        (w.aiMeaning?.toLowerCase().includes(q) ?? false) ||
-        w.sentence.toLowerCase().includes(q) ||
-        w.videoTitle.toLowerCase().includes(q),
-    );
-  }, [savedWords, wordbookQuery]);
+    const coreTags: ExamTag[] = ['cet4', 'cet6', 'ky', 'ielts', 'toefl', 'gre'];
+
+    const list = videoScopedSaved.filter((w) => {
+      // Tag filter
+      if (wordbookTagFilter === 'untagged') {
+        if (w.tags.some((t) => coreTags.includes(t))) return false;
+      } else if (wordbookTagFilter !== 'all') {
+        if (!w.tags.includes(wordbookTagFilter)) return false;
+      }
+
+      // Search query (matches word, meaning, AI meaning, or any recorded video sentence/title)
+      if (q) {
+        const hitMeta =
+          w.lemma.toLowerCase().includes(q) ||
+          w.translation.toLowerCase().includes(q) ||
+          (w.aiMeaning?.toLowerCase().includes(q) ?? false);
+        const hitCtx = w.contexts.some(
+          (c) =>
+            c.sentence.toLowerCase().includes(q) ||
+            c.videoTitle.toLowerCase().includes(q) ||
+            (c.aiMeaning?.toLowerCase().includes(q) ?? false),
+        );
+        if (!hitMeta && !hitCtx) return false;
+      }
+      return true;
+    });
+
+    const sorted = [...list];
+    if (wordbookSort === 'encounters') {
+      sorted.sort((a, b) => b.encounterCount - a.encounterCount || b.savedAt - a.savedAt);
+    } else if (wordbookSort === 'alpha') {
+      sorted.sort((a, b) => a.lemma.localeCompare(b.lemma));
+    } else {
+      sorted.sort((a, b) => b.savedAt - a.savedAt);
+    }
+    return sorted;
+  }, [videoScopedSaved, wordbookTagFilter, wordbookQuery, wordbookSort]);
+
+  const hasActiveWordbookFilter =
+    wordbookTagFilter !== 'all' ||
+    wordbookVideoFilter !== 'all' ||
+    wordbookQuery.trim().length > 0;
+
+  const toggleExpandContexts = (lemma: string) => {
+    setExpandedLemmas((prev) => {
+      const next = new Set(prev);
+      if (next.has(lemma)) next.delete(lemma);
+      else next.add(lemma);
+      return next;
+    });
+  };
+
+  const handleRemoveSingleContext = async (lemma: string, videoId: string) => {
+    const next = await removeSavedWordContext(lemma, videoId);
+    setSavedWords(next);
+    showToast(`已移除 ${lemma} 的该视频来源`);
+  };
 
   const filteredKnown = useMemo(() => {
     const q = knownQuery.trim().toLowerCase();
@@ -341,6 +492,7 @@ export default function OptionsApp() {
                   type="button"
                   onClick={() => {
                     setTab(item.id);
+                    if (item.id !== 'wordbook') setWordbookReviewing(false);
                     window.location.hash = item.id;
                   }}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13.5px] font-semibold transition-all ${
@@ -372,77 +524,244 @@ export default function OptionsApp() {
           {/* Right Main Pane */}
           <main className="md:col-span-9 space-y-5">
             {/* TAB 1: WORDBOOK */}
-            {tab === 'wordbook' && (
+            {tab === 'wordbook' && wordbookReviewing && (
+              <WordbookReview
+                words={filteredSaved}
+                preferredVideoId={
+                  wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined
+                }
+                accent={settings.accent}
+                scopeLabel={(() => {
+                  const parts: string[] = [];
+                  if (wordbookVideoFilter !== 'all') {
+                    const vid = videoFilterOptions.find((v) => v.videoId === wordbookVideoFilter);
+                    if (vid) {
+                      parts.push(
+                        vid.title.length > 22 ? `${vid.title.slice(0, 22)}…` : vid.title,
+                      );
+                    }
+                  }
+                  if (wordbookTagFilter !== 'all') {
+                    const tagOpt = WORDBOOK_TAG_FILTERS.find((t) => t.id === wordbookTagFilter);
+                    if (tagOpt) parts.push(tagOpt.label);
+                  }
+                  const scopeName = parts.length > 0 ? parts.join(' · ') : '全部收藏生词';
+                  return `${scopeName}（共 ${filteredSaved.length} 词）`;
+                })()}
+                onMasterWord={handleMasterSavedWord}
+                onExit={() => setWordbookReviewing(false)}
+              />
+            )}
+
+            {tab === 'wordbook' && !wordbookReviewing && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-[20px] font-bold tracking-tight">收藏生词本</h2>
                     <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                      每个生词都保留了原视频语境句，点击时间链接即可回到 YouTube 那一秒重听
+                      已收藏的词在新视频再次出现时会自动追加新语境；点时间链接即可回跳原片重听
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      disabled={savedWords.length === 0}
-                      onClick={() => {
-                        downloadTextFile(
-                          `tubelex-anki-${new Date().toISOString().slice(0, 10)}.tsv`,
-                          exportSavedWordsToAnkiTSV(savedWords),
-                          'text/tab-separated-values;charset=utf-8',
-                        );
-                        showToast('已导出 Anki 卡片文件（.tsv）');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm disabled:opacity-40 transition-colors"
+                      disabled={filteredSaved.length === 0}
+                      onClick={() => setWordbookReviewing(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-gradient-to-r from-rose-500 to-violet-600 hover:from-rose-600 hover:to-violet-700 text-white shadow-sm disabled:opacity-40 transition-all"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      导出 Anki (.tsv)
+                      <Layers className="w-3.5 h-3.5" />
+                      速刷复习 ({filteredSaved.length})
                     </button>
                     <button
                       type="button"
-                      disabled={savedWords.length === 0}
+                      disabled={filteredSaved.length === 0}
                       onClick={() => {
+                        const prefVid =
+                          wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined;
                         downloadTextFile(
-                          `tubelex-wordbook-${new Date().toISOString().slice(0, 10)}.csv`,
-                          exportSavedWordsToCSV(savedWords),
-                          'text/csv;charset=utf-8',
+                          `tubelex-anki-${new Date().toISOString().slice(0, 10)}.tsv`,
+                          exportSavedWordsToAnkiTSV(filteredSaved, prefVid),
+                          'text/tab-separated-values;charset=utf-8',
                         );
-                        showToast('已导出 CSV 表格');
+                        showToast(`已导出 ${filteredSaved.length} 条生词到 Anki (.tsv)`);
                       }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20 disabled:opacity-40 transition-colors"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      导出 CSV
+                      导出 Anki ({filteredSaved.length})
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredSaved.length === 0}
+                      onClick={() => {
+                        const prefVid =
+                          wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined;
+                        downloadTextFile(
+                          `tubelex-wordbook-${new Date().toISOString().slice(0, 10)}.csv`,
+                          exportSavedWordsToCSV(filteredSaved, prefVid),
+                          'text/csv;charset=utf-8',
+                        );
+                        showToast(`已导出 ${filteredSaved.length} 条生词到 CSV`);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-white dark:bg-[#1a1a20] border border-slate-200 dark:border-white/10 hover:border-slate-300 dark:hover:border-white/20 disabled:opacity-40 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      导出 CSV ({filteredSaved.length})
                     </button>
                   </div>
                 </div>
 
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={wordbookQuery}
-                    onChange={(e) => setWordbookQuery(e.target.value)}
-                    placeholder="搜索单词、中文释义、原句或来源视频…"
-                    className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white dark:bg-[#17171c] border border-slate-200/90 dark:border-white/[0.09] text-[13.5px] focus:outline-none focus:border-rose-400"
-                  />
+                {/* Multi-dimensional Search, Video Filter, Exam Tag Filter & Sort Panel */}
+                <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-3.5 space-y-3 shadow-sm">
+                  {/* Row 1: Search + Video dropdown + Sort dropdown */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="relative sm:col-span-5">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={wordbookQuery}
+                        onChange={(e) => setWordbookQuery(e.target.value)}
+                        placeholder="搜索单词、释义、原句或视频…"
+                        className="w-full pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-black/30 border border-slate-200/80 dark:border-white/[0.09] text-[13px] focus:outline-none focus:border-rose-400"
+                      />
+                    </div>
+
+                    <div className="relative sm:col-span-4">
+                      <Film className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        value={wordbookVideoFilter}
+                        onChange={(e) => setWordbookVideoFilter(e.target.value)}
+                        title="按来源视频筛选"
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#22222a] border border-slate-200/80 dark:border-white/[0.09] text-[12.5px] font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-rose-400 cursor-pointer truncate"
+                      >
+                        <option
+                          value="all"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          全部来源视频 ({videoFilterOptions.length} 个视频)
+                        </option>
+                        {videoFilterOptions.map((v) => (
+                          <option
+                            key={v.videoId}
+                            value={v.videoId}
+                            className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                          >
+                            {v.title.length > 34 ? `${v.title.slice(0, 34)}…` : v.title} ({v.count} 词)
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="relative sm:col-span-3">
+                      <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <select
+                        value={wordbookSort}
+                        onChange={(e) => setWordbookSort(e.target.value as WordbookSort)}
+                        title="生词本排序方式"
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-[#22222a] border border-slate-200/80 dark:border-white/[0.09] text-[12.5px] font-medium text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-rose-400 cursor-pointer"
+                      >
+                        <option
+                          value="recent"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按最近收藏
+                        </option>
+                        <option
+                          value="encounters"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按跨视频频次
+                        </option>
+                        <option
+                          value="alpha"
+                          className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                        >
+                          按字母 A-Z
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Row 2: Exam tag pills + active filter summary */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-slate-400 dark:text-zinc-500 mr-0.5">
+                        <Filter className="w-3 h-3" />
+                        考纲:
+                      </span>
+                      {WORDBOOK_TAG_FILTERS.map((f) => {
+                        const active = wordbookTagFilter === f.id;
+                        const cnt = tagFilterCounts[f.id] ?? 0;
+                        return (
+                          <button
+                            key={f.id}
+                            type="button"
+                            onClick={() => setWordbookTagFilter(f.id)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] font-semibold transition-all border ${
+                              active
+                                ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-zinc-950 dark:border-white shadow-sm'
+                                : 'bg-slate-50 text-slate-600 border-slate-200/80 hover:border-slate-300 dark:bg-white/[0.04] dark:text-zinc-300 dark:border-white/[0.08] dark:hover:border-white/20'
+                            }`}
+                          >
+                            <span>{f.label}</span>
+                            <span
+                              className={`text-[10.5px] font-mono ${
+                                active
+                                  ? 'text-white/75 dark:text-zinc-700'
+                                  : 'text-slate-400 dark:text-zinc-500'
+                              }`}
+                            >
+                              {cnt}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {hasActiveWordbookFilter && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWordbookQuery('');
+                          setWordbookTagFilter('all');
+                          setWordbookVideoFilter('all');
+                        }}
+                        className="inline-flex items-center gap-1 text-[12px] font-semibold text-rose-600 dark:text-rose-400 hover:underline ml-auto"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        重置筛选 ({filteredSaved.length}/{savedWords.length})
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {filteredSaved.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-300 dark:border-white/15 bg-white/70 dark:bg-[#15151a] py-16 px-6 text-center">
                     <BookMarked className="w-10 h-10 mx-auto text-slate-300 dark:text-zinc-600 mb-3" />
                     <p className="text-[14.5px] font-semibold text-slate-700 dark:text-zinc-300">
-                      {savedWords.length === 0 ? '生词本还是空的' : '没有找到匹配的收藏生词'}
+                      {savedWords.length === 0 ? '生词本还是空的' : '当前筛选条件下没有匹配的生词'}
                     </p>
                     <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                      打开任意英文 YouTube 视频，点击词卡上的 ☆ 即可连同原句时间戳一起收藏到这里。
+                      {savedWords.length === 0
+                        ? '打开任意英文 YouTube 视频，点击词卡上的 ☆ 即可连同原句时间戳一起收藏到这里。'
+                        : '可以切换其他考纲标签、来源视频或清空搜索关键词试试。'}
                     </p>
                   </div>
                 ) : (
                   <div className="space-y-3">
                     {filteredSaved.map((w) => {
-                      const jumpUrl = buildYouTubeTimestampUrl(w.videoId, w.timestampSec);
-                      const segs = splitHighlightedSentence(w.sentence, w.lemma, w.lemma);
+                      const preferredVid =
+                        wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined;
+                      const primaryCtx = pickPrimaryContext(w, preferredVid);
+                      const otherContexts = primaryCtx
+                        ? w.contexts.filter((c) => c.videoId !== primaryCtx.videoId)
+                        : [];
+                      const isExpanded = expandedLemmas.has(w.lemma);
+                      const activeAiMeaning = primaryCtx?.aiMeaning || w.aiMeaning;
+                      const segs = primaryCtx?.sentence
+                        ? splitHighlightedSentence(primaryCtx.sentence, w.lemma, w.lemma)
+                        : [];
+
                       return (
                         <div
                           key={w.lemma}
@@ -450,7 +769,7 @@ export default function OptionsApp() {
                         >
                           <div className="flex items-start justify-between gap-3">
                             <div>
-                              <div className="flex items-baseline gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-[18px] font-bold tracking-tight">
                                   {w.lemma}
                                 </span>
@@ -468,11 +787,20 @@ export default function OptionsApp() {
                                   朗读
                                 </button>
                                 <ExamTagBadges tags={w.tags} />
+                                {w.encounterCount > 1 && (
+                                  <span
+                                    title={`已在 ${w.encounterCount} 个不同 YouTube 视频中遇到`}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-violet-50 text-violet-700 border border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25"
+                                  >
+                                    <Film className="w-3 h-3" />
+                                    出现于 {w.encounterCount} 个视频
+                                  </span>
+                                )}
                               </div>
-                              {w.aiMeaning && (
+                              {activeAiMeaning && (
                                 <div className="mt-1.5 inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-violet-700 dark:text-violet-300">
                                   <Sparkles className="w-3.5 h-3.5" />
-                                  {w.aiMeaning}
+                                  {activeAiMeaning}
                                 </div>
                               )}
                               <p className="mt-1 text-[13.5px] text-slate-700 dark:text-zinc-200">
@@ -493,7 +821,7 @@ export default function OptionsApp() {
                               <button
                                 type="button"
                                 onClick={() => handleDeleteSaved(w.lemma)}
-                                title="删除"
+                                title="删除整个词条"
                                 className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-500 dark:hover:text-rose-400 dark:hover:bg-rose-500/15 transition-colors"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -501,7 +829,8 @@ export default function OptionsApp() {
                             </div>
                           </div>
 
-                          {w.sentence && (
+                          {/* Primary Context Sentence */}
+                          {primaryCtx && primaryCtx.sentence && (
                             <div className="mt-3 px-3 py-2 rounded-xl bg-slate-50 dark:bg-black/30 border border-slate-100 dark:border-white/[0.05] text-[13px] text-slate-600 dark:text-zinc-300 leading-relaxed">
                               {segs.map((s, idx) =>
                                 s.highlighted ? (
@@ -518,23 +847,121 @@ export default function OptionsApp() {
                             </div>
                           )}
 
-                          {w.videoId && (
-                            <div className="mt-2.5 flex items-center justify-between text-[12px] text-slate-500 dark:text-zinc-400">
+                          {/* Primary Video Source Row + Multi-Video Expander */}
+                          {primaryCtx && primaryCtx.videoId && (
+                            <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap text-[12px] text-slate-500 dark:text-zinc-400">
                               <a
-                                href={jumpUrl}
+                                href={buildYouTubeTimestampUrl(
+                                  primaryCtx.videoId,
+                                  primaryCtx.timestampSec,
+                                )}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 hover:underline font-medium truncate max-w-[75%]"
+                                className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 hover:underline font-medium truncate max-w-[68%]"
                               >
                                 <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                                <span className="truncate">{w.videoTitle}</span>
+                                <span className="truncate">{primaryCtx.videoTitle}</span>
                                 <span className="font-mono shrink-0 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-[11px]">
-                                  {formatTimestamp(w.timestampSec * 1000)}
+                                  {formatTimestamp(primaryCtx.timestampSec * 1000)}
                                 </span>
                               </a>
-                              <span className="text-[11px]">
-                                {new Date(w.savedAt).toLocaleDateString()}
-                              </span>
+
+                              <div className="flex items-center gap-2 ml-auto">
+                                {otherContexts.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleExpandContexts(w.lemma)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11.5px] font-semibold bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-zinc-300 dark:hover:bg-white/[0.12] transition-colors"
+                                  >
+                                    {isExpanded ? (
+                                      <>
+                                        收起其他语境
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      </>
+                                    ) : (
+                                      <>
+                                        +{otherContexts.length} 个其他视频语境
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      </>
+                                    )}
+                                  </button>
+                                )}
+                                <span className="text-[11px]">
+                                  {new Date(w.savedAt).toLocaleDateString()}
+                                </span>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Expanded Additional Video Contexts */}
+                          {isExpanded && otherContexts.length > 0 && (
+                            <div className="mt-3 pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-2 animate-fade-in">
+                              <div className="text-[11.5px] font-semibold text-slate-400 dark:text-zinc-500">
+                                其他视频中的出现语境（共记录 {w.contexts.length} 条）
+                              </div>
+                              {otherContexts.map((ctx) => {
+                                const ctxSegs = splitHighlightedSentence(
+                                  ctx.sentence,
+                                  w.lemma,
+                                  w.lemma,
+                                );
+                                return (
+                                  <div
+                                    key={ctx.videoId}
+                                    className="group/ctx rounded-xl px-3 py-2 bg-slate-50/80 dark:bg-black/20 border border-slate-200/60 dark:border-white/[0.05] space-y-1.5"
+                                  >
+                                    {ctx.aiMeaning && (
+                                      <div className="inline-flex items-center gap-1 text-[12px] font-semibold text-violet-700 dark:text-violet-300">
+                                        <Sparkles className="w-3 h-3" />
+                                        {ctx.aiMeaning}
+                                      </div>
+                                    )}
+                                    {ctx.sentence && (
+                                      <p className="text-[12.5px] text-slate-600 dark:text-zinc-300 leading-relaxed">
+                                        {ctxSegs.map((s, idx) =>
+                                          s.highlighted ? (
+                                            <span
+                                              key={idx}
+                                              className="font-semibold text-rose-600 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-500/20 px-0.5 rounded"
+                                            >
+                                              {s.text}
+                                            </span>
+                                          ) : (
+                                            <React.Fragment key={idx}>{s.text}</React.Fragment>
+                                          ),
+                                        )}
+                                      </p>
+                                    )}
+                                    <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                                      <a
+                                        href={buildYouTubeTimestampUrl(
+                                          ctx.videoId,
+                                          ctx.timestampSec,
+                                        )}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 hover:underline font-medium truncate max-w-[82%]"
+                                      >
+                                        <ExternalLink className="w-3 h-3 shrink-0" />
+                                        <span className="truncate">{ctx.videoTitle}</span>
+                                        <span className="font-mono shrink-0 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-[10.5px]">
+                                          {formatTimestamp(ctx.timestampSec * 1000)}
+                                        </span>
+                                      </a>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveSingleContext(w.lemma, ctx.videoId)
+                                        }
+                                        title="移除此条视频来源"
+                                        className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15 opacity-70 group-hover/ctx:opacity-100 transition-all"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </div>
@@ -923,20 +1350,197 @@ export default function OptionsApp() {
                     </div>
                   </div>
 
-                  <div className="pt-2 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        patchSettings(
-                          { floatingPosition: DEFAULT_SETTINGS.floatingPosition },
-                          '已重置悬浮生词条默认位置',
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      重置悬浮条拖拽位置
-                    </button>
+                  {/* Interactive Floating Window Position Customizer */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-3">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div>
+                        <div className="text-[13.5px] font-semibold flex items-center gap-1.5">
+                          <Move className="w-3.5 h-3.5 text-rose-500" />
+                          悬浮生词条位置
+                        </div>
+                        <p className="text-[12px] text-slate-500 dark:text-zinc-400">
+                          在 YouTube 播放时可直接按住词卡或把手拖动，也可点右侧栏「移动」图标预览定位，或在此直接拖拽/微调
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchSettings(
+                              { floatingPositionLocked: !settings.floatingPositionLocked },
+                              settings.floatingPositionLocked
+                                ? '已解锁悬浮窗拖动'
+                                : '已固定悬浮窗位置，播放时防误拖',
+                            )
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold border transition-colors ${
+                            settings.floatingPositionLocked
+                              ? 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30'
+                              : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 dark:bg-white/[0.04] dark:text-zinc-300 dark:border-white/10'
+                          }`}
+                        >
+                          {settings.floatingPositionLocked ? (
+                            <>
+                              <Lock className="w-3.5 h-3.5" />
+                              位置已固定
+                            </>
+                          ) : (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" />
+                              固定位置
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchSettings(
+                              { floatingPosition: DEFAULT_SETTINGS.floatingPosition },
+                              '已重置悬浮生词条默认位置',
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          恢复默认
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 6 Quick Presets */}
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                      {(
+                        [
+                          { label: '左上', pos: { xPct: 24, yPct: 80 } },
+                          { label: '顶部居中', pos: { xPct: 50, yPct: 82 } },
+                          { label: '右上', pos: { xPct: 76, yPct: 80 } },
+                          { label: '左下', pos: { xPct: 24, yPct: 16 } },
+                          { label: '字幕上方', pos: { xPct: 50, yPct: 14 } },
+                          { label: '右下', pos: { xPct: 76, yPct: 16 } },
+                        ] as const
+                      ).map((preset) => {
+                        const isMatch =
+                          Math.abs(settings.floatingPosition.xPct - preset.pos.xPct) < 2 &&
+                          Math.abs(settings.floatingPosition.yPct - preset.pos.yPct) < 2;
+                        return (
+                          <button
+                            key={preset.label}
+                            type="button"
+                            onClick={() => patchSettings({ floatingPosition: preset.pos })}
+                            className={`px-2 py-1.5 rounded-lg text-[12px] font-medium border transition-all ${
+                              isMatch
+                                ? 'bg-rose-500 text-white border-rose-500 shadow-sm'
+                                : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-300 dark:bg-white/[0.04] dark:text-zinc-300 dark:border-white/10'
+                            }`}
+                          >
+                            {preset.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Interactive 16:9 Mini Video Preview (click or drag to place!) */}
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+                      <div
+                        onPointerDown={(e) => {
+                          const box = e.currentTarget;
+                          const updateFromEvent = (ev: PointerEvent | React.PointerEvent) => {
+                            const rect = box.getBoundingClientRect();
+                            let xPct = ((ev.clientX - rect.left) / rect.width) * 100;
+                            let yPct = ((rect.bottom - ev.clientY) / rect.height) * 100;
+                            xPct = Math.max(10, Math.min(90, xPct));
+                            if (Math.abs(xPct - 50) < 3) xPct = 50;
+                            yPct = Math.max(6, Math.min(86, yPct));
+                            void patchSettings({
+                              floatingPosition: {
+                                xPct: Math.round(xPct),
+                                yPct: Math.round(yPct),
+                              },
+                            });
+                          };
+                          updateFromEvent(e);
+                          const onMove = (mv: PointerEvent) => updateFromEvent(mv);
+                          const onUp = () => {
+                            window.removeEventListener('pointermove', onMove);
+                            window.removeEventListener('pointerup', onUp);
+                          };
+                          window.addEventListener('pointermove', onMove);
+                          window.addEventListener('pointerup', onUp);
+                        }}
+                        title="点击或按住拖动调整悬浮条在视频中的位置"
+                        className="sm:col-span-7 relative aspect-video rounded-xl overflow-hidden cursor-crosshair select-none bg-gradient-to-br from-slate-800 via-slate-900 to-zinc-950 border border-slate-300/60 dark:border-white/15 shadow-inner"
+                      >
+                        {/* Subtle center crosshair */}
+                        <div className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-white/10" />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[10px] text-white/35">
+                          YouTube 字幕与控制栏区域
+                        </div>
+                        {/* Mini Floating Pill Preview */}
+                        <div
+                          style={{
+                            left: `${settings.floatingPosition.xPct}%`,
+                            bottom: `${settings.floatingPosition.yPct}%`,
+                            transform: 'translate(-50%, 0)',
+                          }}
+                          className="pointer-events-none absolute px-2.5 py-1 rounded-lg bg-white/95 text-slate-900 dark:bg-[#141418]/90 dark:text-white border border-rose-400/70 shadow-lg text-[10.5px] font-semibold whitespace-nowrap"
+                        >
+                          ubiquitous · 无所不在的
+                        </div>
+                      </div>
+
+                      {/* X/Y Precision Sliders */}
+                      <div className="sm:col-span-5 space-y-3">
+                        <div>
+                          <div className="flex justify-between text-[12px] font-medium mb-1">
+                            <span className="text-slate-600 dark:text-zinc-300">水平位置 (X)</span>
+                            <span className="font-mono text-rose-600 dark:text-rose-400">
+                              {Math.round(settings.floatingPosition.xPct)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={10}
+                            max={90}
+                            step={1}
+                            value={Math.round(settings.floatingPosition.xPct)}
+                            onChange={(e) =>
+                              patchSettings({
+                                floatingPosition: {
+                                  ...settings.floatingPosition,
+                                  xPct: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full accent-rose-500"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[12px] font-medium mb-1">
+                            <span className="text-slate-600 dark:text-zinc-300">距底高度 (Y)</span>
+                            <span className="font-mono text-rose-600 dark:text-rose-400">
+                              {Math.round(settings.floatingPosition.yPct)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={6}
+                            max={86}
+                            step={1}
+                            value={Math.round(settings.floatingPosition.yPct)}
+                            onChange={(e) =>
+                              patchSettings({
+                                floatingPosition: {
+                                  ...settings.floatingPosition,
+                                  yPct: Number(e.target.value),
+                                },
+                              })
+                            }
+                            className="w-full accent-rose-500"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </section>
               </div>

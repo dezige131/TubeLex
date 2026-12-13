@@ -183,6 +183,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     xPct: 50,
     yPct: 14,
   },
+  floatingPositionLocked: false,
   ai: {
     enabled: false,
     baseUrl: 'https://api.openai.com/v1',

@@ -325,6 +325,43 @@ export class DictionaryEngine {
     return { items, timeline };
   }
 
+  /**
+   * Scan cues for any already-saved lemmas regardless of current difficulty/wordlist filter,
+   * returning the first occurrence of each matched saved lemma so new video contexts can be silently logged.
+   */
+  findSavedWordMatches(
+    cues: CaptionCue[],
+    savedLemmas: Set<string>,
+  ): Array<{ lemma: string; sentence: string; startMs: number }> {
+    if (savedLemmas.size === 0 || cues.length === 0) return [];
+    const found = new Map<string, { lemma: string; sentence: string; startMs: number }>();
+
+    for (const cue of cues) {
+      if (found.size >= savedLemmas.size) break;
+      if (cue.words && cue.words.length > 0) {
+        for (const wTok of cue.words) {
+          const matches = wTok.text.match(TOKEN_RE);
+          if (!matches) continue;
+          for (const raw of matches) {
+            const lemma = this.lemmatize(raw);
+            if (!lemma || !savedLemmas.has(lemma) || found.has(lemma)) continue;
+            found.set(lemma, { lemma, sentence: cue.text, startMs: wTok.startMs });
+          }
+        }
+      } else {
+        const matches = cue.text.match(TOKEN_RE);
+        if (!matches) continue;
+        for (const raw of matches) {
+          const lemma = this.lemmatize(raw);
+          if (!lemma || !savedLemmas.has(lemma) || found.has(lemma)) continue;
+          found.set(lemma, { lemma, sentence: cue.text, startMs: cue.startMs });
+        }
+      }
+    }
+
+    return Array.from(found.values());
+  }
+
   private recordOccurrence(
     byLemma: Map<string, VideoVocabItem>,
     entry: DictEntry,

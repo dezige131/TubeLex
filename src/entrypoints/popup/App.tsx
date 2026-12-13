@@ -51,6 +51,11 @@ export default function PopupApp() {
     return () => mq.removeEventListener('change', onChange);
   }, [settings.theme]);
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+  }, [isDark]);
+
   const patchSettings = async (patch: Partial<UserSettings>) => {
     const next = await updateSettings(patch);
     setSettings(next);
@@ -176,10 +181,14 @@ export default function PopupApp() {
                 <select
                   value={settings.levelPreset}
                   onChange={(e) => patchSettings({ levelPreset: e.target.value as LevelPreset })}
-                  className="px-2.5 py-1 rounded-lg text-[12px] font-medium bg-slate-100 dark:bg-white/[0.07] text-slate-800 dark:text-zinc-100 border border-transparent focus:border-rose-400 focus:outline-none"
+                  className="px-2.5 py-1 rounded-lg text-[12px] font-medium bg-slate-100 dark:bg-[#24242d] text-slate-800 dark:text-zinc-100 border border-slate-200/80 dark:border-white/10 focus:border-rose-400 focus:outline-none cursor-pointer"
                 >
                   {LEVEL_PRESET_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
+                    <option
+                      key={opt.id}
+                      value={opt.id}
+                      className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                    >
                       {opt.shortLabel}
                     </option>
                   ))}
@@ -197,10 +206,14 @@ export default function PopupApp() {
                       wordlistExcludeLevel: e.target.value as WordlistExcludeLevel,
                     })
                   }
-                  className="px-2.5 py-1 rounded-lg text-[12px] font-medium bg-slate-100 dark:bg-white/[0.07] text-slate-800 dark:text-zinc-100 border border-transparent focus:border-rose-400 focus:outline-none"
+                  className="px-2.5 py-1 rounded-lg text-[12px] font-medium bg-slate-100 dark:bg-[#24242d] text-slate-800 dark:text-zinc-100 border border-slate-200/80 dark:border-white/10 focus:border-rose-400 focus:outline-none cursor-pointer"
                 >
                   {WORDLIST_EXCLUDE_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
+                    <option
+                      key={opt.id}
+                      value={opt.id}
+                      className="bg-white text-slate-900 dark:bg-[#1c1c22] dark:text-zinc-100"
+                    >
                       {opt.shortLabel}
                     </option>
                   ))}

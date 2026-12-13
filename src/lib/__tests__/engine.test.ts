@@ -5,6 +5,11 @@ import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, TAG_BITS } from '../constants';
 import { DictionaryEngine } from '../dictionary';
+import {
+  mergeSavedWordEncounters,
+  normalizeSavedWordRecord,
+  pickPrimaryContext,
+} from '../storage';
 import { parseYouTubeJson3, parseYouTubeXml } from '../subtitle-parser';
 import type { CompactDictPayload, UserSettings } from '../types';
 
@@ -201,5 +206,83 @@ describe('Bundled ECDICT Integration', () => {
     expect(cet6Clean).not.toContain('advice');
     expect(cet6Clean).not.toContain('action');
     expect(cet6Clean).not.toContain('afford');
+  });
+});
+
+describe('Multi-video SavedWord Encounters', () => {
+  const engine = new DictionaryEngine(MOCK_DICT);
+
+  it('migrates legacy single-source records and merges distinct video encounters idempotently', () => {
+    const legacy = normalizeSavedWordRecord({
+      lemma: 'Mitigate',
+      phonetic: 'ˈmɪtɪɡeɪt',
+      translation: 'v. 减轻，缓和',
+      tags: ['ielts', 'toefl'],
+      sentence: 'Video A mitigates latency.',
+      videoId: 'vidA',
+      videoTitle: 'Video A',
+      timestampSec: 42,
+      savedAt: 1000,
+    });
+
+    expect(legacy.lemma).toBe('mitigate');
+    expect(legacy.contexts).toHaveLength(1);
+    expect(legacy.encounterCount).toBe(1);
+
+    // Re-encountering in the SAME video should NOT increment or duplicate
+    const sameRes = mergeSavedWordEncounters(
+      [legacy],
+      [
+        {
+          lemma: 'mitigate',
+          videoId: 'vidA',
+          videoTitle: 'Video A',
+          sentence: 'Video A mitigates latency again.',
+          timestampSec: 99,
+        },
+      ],
+      2000,
+    );
+    expect(sameRes.changed).toBe(false);
+    expect(sameRes.updatedCount).toBe(0);
+
+    // Encountering in a NEW video should prepend context and increment encounterCount
+    const newRes = mergeSavedWordEncounters(
+      [legacy],
+      [
+        {
+          lemma: 'mitigate',
+          videoId: 'vidB',
+          videoTitle: 'Video B',
+          sentence: 'Video B explains how to mitigate risk.',
+          timestampSec: 120,
+        },
+      ],
+      3000,
+    );
+    expect(newRes.changed).toBe(true);
+    expect(newRes.updatedCount).toBe(1);
+    const updated = newRes.list[0]!;
+    expect(updated.encounterCount).toBe(2);
+    expect(updated.contexts).toHaveLength(2);
+    expect(updated.contexts[0]?.videoId).toBe('vidB');
+    expect(updated.contexts[1]?.videoId).toBe('vidA');
+
+    // pickPrimaryContext respects preferredVideoId when filtering by video
+    expect(pickPrimaryContext(updated, 'vidA')?.sentence).toBe('Video A mitigates latency.');
+    expect(pickPrimaryContext(updated)?.videoId).toBe('vidB');
+  });
+
+  it('finds saved word matches in cues regardless of difficulty filter', () => {
+    const matches = engine.findSavedWordMatches(
+      [
+        { id: 0, startMs: 2500, endMs: 5000, text: 'They mitigated the risk early.' },
+        { id: 1, startMs: 8000, endMs: 10000, text: 'Mitigating it again.' },
+      ],
+      new Set(['mitigate', 'ephemeral']),
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0]?.lemma).toBe('mitigate');
+    expect(matches[0]?.startMs).toBe(2500);
   });
 });
