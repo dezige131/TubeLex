@@ -1,0 +1,7 @@
+node_modules/
+.wxt/
+.output/
+dist/
+scripts/.cache/
+*.log
+.DS_Store
