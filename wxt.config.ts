@@ -18,6 +18,7 @@ export default defineConfig({
     permissions: ['storage'],
     host_permissions: [
       'https://www.youtube.com/*',
+      'https://www.bilibili.com/*',
       'https://dict.youdao.com/*',
       'https://api.dictionaryapi.dev/*',
     ],

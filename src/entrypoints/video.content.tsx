@@ -542,7 +542,7 @@ function createShadowHost(id: string): { host: HTMLElement; mountPoint: HTMLDivE
 }
 
 export default defineContentScript({
-  matches: ['https://www.youtube.com/*', 'https://www.bilibili.com/video/*'],
+  matches: ['https://www.youtube.com/*', 'https://www.bilibili.com/*'],
   runAt: 'document_idle',
   async main(ctx) {
     const site = location.hostname === 'www.bilibili.com' ? bilibili : youtube;

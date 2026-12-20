@@ -38,8 +38,10 @@ export const bilibili: VideoSite = {
   videoId: extractBilibiliVideoId,
   subtitles: fetchBilibiliSubtitles,
   video: () =>
-    document.querySelector('.bpx-player-video-wrap video') ||
-    document.querySelector('#bilibili-player video, .bpx-player-video-area video'),
+    document.querySelector<HTMLVideoElement>('.bpx-player-video-wrap video, .bpx-player-video-wrap bwp-video') ||
+    document.querySelector<HTMLVideoElement>(
+      '#bilibili-player video, #bilibili-player bwp-video, .bpx-player-video-area video, .bpx-player-video-area bwp-video',
+    ),
   player: () =>
     document.querySelector('.bpx-player-video-area') ||
     document.querySelector('.bpx-player-container') ||
