@@ -49,7 +49,6 @@ import {
 } from '../../lib/format';
 import {
   addKnownWords,
-  buildYouTubeTimestampUrl,
   clearAICache,
   createBackupPayload,
   exportSavedWordsToAnkiTSV,
@@ -71,6 +70,7 @@ import type {
   ThemePreference,
   UserSettings,
 } from '../../lib/types';
+import { buildVideoTimestampUrl } from '../../lib/video-url';
 
 type OptionsTab = 'wordbook' | 'known' | 'settings' | 'ai' | 'backup';
 type WordbookTagFilter = 'all' | 'untagged' | ExamTag;
@@ -743,7 +743,7 @@ export default function OptionsApp() {
                     </p>
                     <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
                       {savedWords.length === 0
-                        ? '打开任意英文 YouTube 视频，点击词卡上的 ☆ 即可连同原句时间戳一起收藏到这里。'
+                        ? '打开带英文字幕的 YouTube 或 B 站视频，点击词卡上的 ☆ 即可连同原句时间戳一起收藏到这里。'
                         : '可以切换其他考纲标签、来源视频或清空搜索关键词试试。'}
                     </p>
                   </div>
@@ -789,7 +789,7 @@ export default function OptionsApp() {
                                 <ExamTagBadges tags={w.tags} />
                                 {w.encounterCount > 1 && (
                                   <span
-                                    title={`已在 ${w.encounterCount} 个不同 YouTube 视频中遇到`}
+                                    title={`已在 ${w.encounterCount} 个不同视频中遇到`}
                                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-violet-50 text-violet-700 border border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25"
                                   >
                                     <Film className="w-3 h-3" />
@@ -851,7 +851,7 @@ export default function OptionsApp() {
                           {primaryCtx && primaryCtx.videoId && (
                             <div className="mt-2.5 flex items-center justify-between gap-2 flex-wrap text-[12px] text-slate-500 dark:text-zinc-400">
                               <a
-                                href={buildYouTubeTimestampUrl(
+                                href={buildVideoTimestampUrl(
                                   primaryCtx.videoId,
                                   primaryCtx.timestampSec,
                                 )}
@@ -934,7 +934,7 @@ export default function OptionsApp() {
                                     )}
                                     <div className="flex items-center justify-between gap-2 text-[11.5px]">
                                       <a
-                                        href={buildYouTubeTimestampUrl(
+                                        href={buildVideoTimestampUrl(
                                           ctx.videoId,
                                           ctx.timestampSec,
                                         )}
@@ -980,7 +980,7 @@ export default function OptionsApp() {
                     已掌握熟词表（{knownWords.length}）
                   </h2>
                   <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                    这里的单词将在所有 YouTube 视频中被永久静默过滤，点叉可恢复为生词
+                    这里的单词将在所有视频中被永久静默过滤，点叉可恢复为生词
                   </p>
                 </div>
 
@@ -1053,7 +1053,7 @@ export default function OptionsApp() {
                 <div>
                   <h2 className="text-[20px] font-bold tracking-tight">筛选与显示设置</h2>
                   <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                    所有修改会实时同步到已打开的 YouTube 页面
+                    所有修改会实时同步到已打开的 YouTube 和 B 站视频页面
                   </p>
                 </div>
 
@@ -1282,7 +1282,7 @@ export default function OptionsApp() {
                     <div>
                       <div className="text-[13.5px] font-semibold">开启播放器内悬浮生词条</div>
                       <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                        兼容常规、影院与全屏模式，不修改 YouTube 原生字幕
+                        兼容常规、影院与全屏模式，不修改播放器原生字幕
                       </p>
                     </div>
                     <input
@@ -1359,7 +1359,7 @@ export default function OptionsApp() {
                           悬浮生词条位置
                         </div>
                         <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                          在 YouTube 播放时可直接按住词卡或把手拖动，也可点右侧栏「移动」图标预览定位，或在此直接拖拽/微调
+                          播放视频时可直接按住词卡或把手拖动，也可点右侧栏「移动」图标预览定位，或在此直接拖拽/微调
                         </p>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1473,7 +1473,7 @@ export default function OptionsApp() {
                         {/* Subtle center crosshair */}
                         <div className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-white/10" />
                         <div className="pointer-events-none absolute inset-x-0 bottom-[6%] text-center text-[10px] text-white/35">
-                          YouTube 字幕与控制栏区域
+                          字幕与控制栏区域
                         </div>
                         {/* Mini Floating Pill Preview */}
                         <div
@@ -1557,7 +1557,7 @@ export default function OptionsApp() {
                     </span>
                   </div>
                   <p className="mt-1 text-[13px] text-slate-500 dark:text-zinc-400">
-                    配置兼容 OpenAI 格式的接口后，可在 YouTube 右侧栏按需点击「AI 精析」或单卡 ✨ 按钮，结合当前字幕原句精准消除一词多义。结果按视频 ID 本地缓存，绝不自动偷跑费用。
+                    配置兼容 OpenAI 格式的接口后，可在视频右侧栏按需点击「AI 精析」或单卡 ✨ 按钮，结合当前字幕原句精准消除一词多义。结果按视频 ID 本地缓存，绝不自动偷跑费用。
                   </p>
                 </div>
 

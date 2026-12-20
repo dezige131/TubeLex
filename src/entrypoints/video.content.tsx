@@ -6,7 +6,7 @@ import { SidebarPanel, type PanelStatus } from '../components/SidebarPanel';
 import { explainWordsWithAI } from '../lib/ai';
 import { DEFAULT_SETTINGS } from '../lib/constants';
 import { DictionaryEngine, loadDictionaryEngine } from '../lib/dictionary';
-import { resolveYouTubeDarkTheme } from '../lib/format';
+import { resolvePageDarkTheme } from '../lib/format';
 import {
   addKnownWords,
   getKnownWords,
@@ -27,11 +27,7 @@ import type {
   VideoVocabItem,
   WordOccurrence,
 } from '../lib/types';
-import {
-  ensureMainBridgeInjected,
-  extractVideoIdFromUrl,
-  fetchYouTubeSubtitles,
-} from '../lib/youtube-extractor';
+import { bilibili, youtube, type VideoSite } from '../lib/video-site';
 import shadowCss from '../styles/shadow.css?inline';
 
 interface AppState {
@@ -65,7 +61,7 @@ class TubeLexStore {
   private videoEl: HTMLVideoElement | null = null;
   private lastTimeEmit = 0;
 
-  constructor() {
+  constructor(private readonly site: VideoSite) {
     this.state = {
       videoId: null,
       status: 'loading',
@@ -76,7 +72,7 @@ class TubeLexStore {
       isPlaying: false,
       seekGeneration: 0,
       settings: structuredClone(DEFAULT_SETTINGS),
-      isDark: resolveYouTubeDarkTheme('auto'),
+      isDark: resolvePageDarkTheme('auto'),
       knownWords: new Set(),
       savedWords: [],
       savedLemmas: new Set(),
@@ -114,19 +110,19 @@ class TubeLexStore {
       knownWords,
       savedWords,
       savedLemmas: new Set(savedWords.map((w) => w.lemma.toLowerCase())),
-      isDark: resolveYouTubeDarkTheme(settings.theme),
+      isDark: resolvePageDarkTheme(settings.theme),
     });
 
     // Listen for theme attribute changes on <html>
     const themeObserver = new MutationObserver(() => {
-      const nextDark = resolveYouTubeDarkTheme(this.state.settings.theme);
+      const nextDark = resolvePageDarkTheme(this.state.settings.theme);
       if (nextDark !== this.state.isDark) {
         this.setState({ isDark: nextDark });
       }
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['dark'],
+      attributeFilter: ['dark', 'data-theme', 'data-prefers-color-scheme'],
     });
 
     // Sync cross-tab storage updates (e.g. from Options/Popup)
@@ -134,7 +130,7 @@ class TubeLexStore {
       onSettings: (nextSettings) => {
         this.setState({
           settings: nextSettings,
-          isDark: resolveYouTubeDarkTheme(nextSettings.theme),
+          isDark: resolvePageDarkTheme(nextSettings.theme),
         });
         this.recomputeVocabulary();
       },
@@ -159,6 +155,7 @@ class TubeLexStore {
       this.videoEl.removeEventListener('play', this.handlePlayState);
       this.videoEl.removeEventListener('pause', this.handlePlayState);
     }
+    this.pausedByHover = false;
     this.videoEl = video;
     if (video) {
       video.addEventListener('timeupdate', this.handleTimeUpdate);
@@ -202,9 +199,7 @@ class TubeLexStore {
   };
 
   seekTo = (startMs: number) => {
-    const video =
-      this.videoEl ||
-      (document.querySelector('video.html5-main-video') as HTMLVideoElement | null);
+    const video = this.videoEl || this.site.video();
     if (!video) return;
     this.pausedByHover = false;
     video.currentTime = Math.max(0, startMs / 1000);
@@ -213,9 +208,7 @@ class TubeLexStore {
 
   handleHoverPauseChange = (hovering: boolean) => {
     if (!this.state.settings.autoPauseOnHover) return;
-    const video =
-      this.videoEl ||
-      (document.querySelector('video.html5-main-video') as HTMLVideoElement | null);
+    const video = this.videoEl || this.site.video();
     if (!video) return;
 
     if (hovering) {
@@ -229,11 +222,7 @@ class TubeLexStore {
     }
   };
 
-  async loadVideo(videoId: string, force = false) {
-    if (!force && this.state.videoId === videoId && this.state.status === 'ready') {
-      return;
-    }
-
+  async loadVideo(videoId: string | null) {
     const token = ++this.activeLoadToken;
     this.pausedByHover = false;
 
@@ -246,14 +235,18 @@ class TubeLexStore {
       timeline: [],
       aiMap: {},
       aiNotice: null,
+      aiBatchLoading: false,
+      aiSingleLoadingLemma: null,
       positioningMode: false,
       seekGeneration: this.state.seekGeneration + 1,
     });
 
+    if (!videoId) return;
+
     try {
       const [dict, outcome, cachedAI] = await Promise.all([
         this.dictEngine ? Promise.resolve(this.dictEngine) : loadDictionaryEngine(),
-        fetchYouTubeSubtitles(videoId),
+        this.site.subtitles(videoId),
         getVideoAICache(videoId),
       ]);
 
@@ -321,7 +314,7 @@ class TubeLexStore {
     const next = await updateSettings(patch);
     this.setState({
       settings: next,
-      isDark: resolveYouTubeDarkTheme(next.theme),
+      isDark: resolvePageDarkTheme(next.theme),
     });
     this.recomputeVocabulary();
   };
@@ -384,7 +377,7 @@ class TubeLexStore {
       tags: item.entry.tags,
       sentence: occ?.sentence || item.sampleSentence,
       videoId: track?.videoId || this.state.videoId || '',
-      videoTitle: track?.videoTitle || document.title.replace(/\s*-\s*YouTube$/, ''),
+      videoTitle: track?.videoTitle || document.title,
       timestampSec: Math.floor((occ?.startMs ?? item.firstStartMs) / 1000),
       savedAt: Date.now(),
     });
@@ -395,6 +388,7 @@ class TubeLexStore {
   };
 
   explainAllWithAI = async () => {
+    const token = this.activeLoadToken;
     const { videoId, items, settings } = this.state;
     if (!videoId || items.length === 0) return;
 
@@ -412,6 +406,7 @@ class TubeLexStore {
         })),
         settings.ai,
       );
+      if (token !== this.activeLoadToken) return;
       this.setState({
         aiMap: merged,
         aiNotice: `已完成 ${Object.keys(merged).length} 个生词的语境精析并缓存到本地`,
@@ -419,15 +414,17 @@ class TubeLexStore {
       this.recomputeVocabulary();
       if (this.state.track) void this.syncSavedWordEncounters(this.state.track, merged);
     } catch (err) {
+      if (token !== this.activeLoadToken) return;
       this.setState({
         aiNotice: err instanceof Error ? err.message : 'AI 精析失败',
       });
     } finally {
-      this.setState({ aiBatchLoading: false });
+      if (token === this.activeLoadToken) this.setState({ aiBatchLoading: false });
     }
   };
 
   explainSingleWithAI = async (item: VideoVocabItem) => {
+    const token = this.activeLoadToken;
     const { videoId, settings } = this.state;
     if (!videoId) return;
     this.setState({ aiSingleLoadingLemma: item.lemma, aiNotice: null });
@@ -444,15 +441,17 @@ class TubeLexStore {
         ],
         settings.ai,
       );
+      if (token !== this.activeLoadToken) return;
       this.setState({ aiMap: merged });
       this.recomputeVocabulary();
       if (this.state.track) void this.syncSavedWordEncounters(this.state.track, merged);
     } catch (err) {
+      if (token !== this.activeLoadToken) return;
       this.setState({
         aiNotice: err instanceof Error ? err.message : 'AI 精解失败',
       });
     } finally {
-      this.setState({ aiSingleLoadingLemma: null });
+      if (token === this.activeLoadToken) this.setState({ aiSingleLoadingLemma: null });
     }
   };
 
@@ -489,7 +488,7 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
       positioningMode={s.positioningMode}
       onTogglePositioningMode={store.togglePositioningMode}
       onUpdateSettings={store.updateUserSettings}
-      onRefresh={() => s.videoId && store.loadVideo(s.videoId, true)}
+      onRefresh={() => s.videoId && store.loadVideo(s.videoId)}
       onSeek={store.seekTo}
       onMarkKnown={store.markKnown}
       onToggleSave={store.toggleSaveWord}
@@ -543,13 +542,13 @@ function createShadowHost(id: string): { host: HTMLElement; mountPoint: HTMLDivE
 }
 
 export default defineContentScript({
-  matches: ['https://www.youtube.com/*'],
+  matches: ['https://www.youtube.com/*', 'https://www.bilibili.com/video/*'],
   runAt: 'document_idle',
-  async main() {
-    // Inject MAIN-world bridge early so passive /api/timedtext capture works from the very first video
-    ensureMainBridgeInjected().catch(() => {});
+  async main(ctx) {
+    const site = location.hostname === 'www.bilibili.com' ? bilibili : youtube;
+    site.init?.().catch(() => {});
 
-    const store = new TubeLexStore();
+    const store = new TubeLexStore(site);
     await store.init();
 
     let sidebarHost: HTMLElement | null = null;
@@ -570,34 +569,26 @@ export default defineContentScript({
       floatingHost = null;
 
       store.attachVideoElement(null);
+      void store.loadVideo(null);
     }
 
     function ensureMountedOnWatchPage() {
-      // 1. Mount Right Sidebar above #related inside #secondary-inner
-      const secondaryInner =
-        document.querySelector('ytd-watch-flexy #secondary-inner') ||
-        document.querySelector('#secondary-inner') ||
-        document.querySelector('#secondary');
-
-      if (secondaryInner && (!sidebarHost || !document.contains(sidebarHost))) {
+      const sidebar = site.sidebar();
+      if (sidebar && sidebarHost?.parentElement !== sidebar) {
         sidebarRoot?.unmount();
+        sidebarHost?.remove();
         const { host, mountPoint } = createShadowHost('tubelex-sidebar-host');
         host.style.width = '100%';
-        const related = secondaryInner.querySelector('#related');
-        if (related && related.parentElement === secondaryInner) {
-          secondaryInner.insertBefore(host, related);
-        } else {
-          secondaryInner.prepend(host);
-        }
+        site.insertSidebar(sidebar, host);
         sidebarHost = host;
         sidebarRoot = ReactDOM.createRoot(mountPoint);
         sidebarRoot.render(<SidebarApp store={store} />);
       }
 
-      // 2. Mount Floating Strip inside #movie_player (persists in Default, Theater, AND Fullscreen!)
-      const moviePlayer = document.getElementById('movie_player');
-      if (moviePlayer && (!floatingHost || !document.contains(floatingHost))) {
+      const moviePlayer = site.player();
+      if (moviePlayer && floatingHost?.parentElement !== moviePlayer) {
         floatingRoot?.unmount();
+        floatingHost?.remove();
         const { host, mountPoint } = createShadowHost('tubelex-floating-host');
         host.style.position = 'absolute';
         host.style.inset = '0';
@@ -612,15 +603,11 @@ export default defineContentScript({
         floatingRoot.render(<FloatingApp store={store} />);
       }
 
-      // 3. Attach HTML5 video element
-      const video = document.querySelector('video.html5-main-video') as HTMLVideoElement | null;
-      if (video) {
-        store.attachVideoElement(video);
-      }
+      store.attachVideoElement(site.video());
     }
 
     function syncRoute() {
-      const videoId = extractVideoIdFromUrl(window.location.href);
+      const videoId = site.videoId(window.location.href);
       if (!videoId) {
         if (currentVideoId) {
           currentVideoId = null;
@@ -637,19 +624,11 @@ export default defineContentScript({
       }
     }
 
-    // YouTube SPA navigation listeners + DOM readiness watcher
-    window.addEventListener('yt-navigate-finish', syncRoute);
-    window.addEventListener('popstate', syncRoute);
-
-    // Lightweight periodic guard for delayed YouTube polymer DOM rendering
-    window.setInterval(() => {
-      if (extractVideoIdFromUrl(window.location.href)) {
-        syncRoute();
-      } else if (currentVideoId) {
-        syncRoute();
-      }
-    }, 900);
-
+    if (site === youtube) ctx.addEventListener(window, 'yt-navigate-finish', syncRoute);
+    ctx.addEventListener(window, 'wxt:locationchange', syncRoute);
+    // Players and sidebars can appear late or be replaced without a URL change.
+    ctx.setInterval(syncRoute, 900);
+    ctx.onInvalidated(unmountAll);
     syncRoute();
   },
 });

@@ -5,9 +5,9 @@ export default defineConfig({
   srcDir: 'src',
   publicDir: 'src/public',
   manifest: {
-    name: 'TubeLex - YouTube 英语生词伴学',
+    name: 'TubeLex - YouTube / B 站英语生词伴学',
     description:
-      '自动提取 YouTube 英文字幕生词：看前速刷预习，看时侧栏时间轴与播放器悬浮条双联动连续展示，离线词典零配置开箱即用。',
+      '自动提取 YouTube 和 B 站英文字幕生词：看前速刷预习，看时侧栏时间轴与播放器悬浮条双联动连续展示，离线词典零配置开箱即用。',
     version: '0.1.0',
     icons: {
       16: 'icon/16.png',
@@ -27,9 +27,13 @@ export default defineConfig({
         resources: ['data/ecdict.compact.json.gz', 'youtube-main-bridge.js'],
         matches: ['https://www.youtube.com/*'],
       },
+      {
+        resources: ['data/ecdict.compact.json.gz'],
+        matches: ['https://www.bilibili.com/*'],
+      },
     ],
     action: {
-      default_title: 'TubeLex - YouTube 英语生词伴学',
+      default_title: 'TubeLex - YouTube / B 站英语生词伴学',
     },
     options_ui: {
       page: 'options.html',

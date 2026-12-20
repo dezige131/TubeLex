@@ -51,10 +51,15 @@ export function splitHighlightedSentence(
   return segments.length > 0 ? segments : [{ text: sentence, highlighted: false }];
 }
 
-export function resolveYouTubeDarkTheme(pref: ThemePreference): boolean {
+export function resolvePageDarkTheme(pref: ThemePreference): boolean {
   if (pref === 'dark') return true;
   if (pref === 'light') return false;
-  return document.documentElement.hasAttribute('dark');
+  const root = document.documentElement;
+  return (
+    root.hasAttribute('dark') ||
+    root.dataset.theme === 'dark' ||
+    root.dataset.prefersColorScheme === 'dark'
+  );
 }
 
 export function resolveSystemDarkTheme(pref: ThemePreference): boolean {

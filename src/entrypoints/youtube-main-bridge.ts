@@ -1,5 +1,5 @@
 /**
- * Runs in YouTube's MAIN world (injected by youtube.content.tsx).
+ * Runs in YouTube's MAIN world (injected by video.content.tsx).
  * Responsibilities:
  * 1) Passively intercept YouTube's own /api/timedtext requests (automatically carries valid POToken/cookies).
  * 2) Read movie_player.getPlayerResponse() / ytInitialPlayerResponse for English caption tracks.

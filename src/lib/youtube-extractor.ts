@@ -1,6 +1,6 @@
 import { browser } from 'wxt/browser';
 import { parseYouTubeJson3, parseYouTubeXml, type YouTubeJson3Payload } from './subtitle-parser';
-import type { SubtitleTrackResult } from './types';
+import type { SubtitleFetchOutcome } from './types';
 
 const REQUEST_EVENT = 'TUBELEX_REQUEST_SUBTITLES';
 const RESPONSE_EVENT = 'TUBELEX_SUBTITLES_RESPONSE';
@@ -29,11 +29,6 @@ export function ensureMainBridgeInjected(): Promise<void> {
 
   return bridgeInjectedPromise;
 }
-
-export type SubtitleFetchOutcome =
-  | { status: 'ok'; track: SubtitleTrackResult }
-  | { status: 'no_english'; videoId: string; videoTitle: string }
-  | { status: 'error'; message: string };
 
 export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFetchOutcome> {
   await ensureMainBridgeInjected();

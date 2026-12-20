@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "license": "GPL-3.0",
   "private": true,
-  "description": "Zero-API-key YouTube English vocabulary companion: pre-watch preview, synchronized floating & sidebar live feed, offline dictionary, and wordbook.",
+  "description": "Zero-API-key YouTube and Bilibili English vocabulary companion: pre-watch preview, synchronized floating & sidebar live feed, offline dictionary, and wordbook.",
   "type": "module",
   "scripts": {
     "dev": "wxt",
