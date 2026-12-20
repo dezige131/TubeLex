@@ -37,6 +37,23 @@ function decodeXmlEntities(str: string): string {
     .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num)));
 }
 
+/** Bilibili BCC cues use fractional seconds. Keep each line's original seek point. */
+export function parseBilibiliSubtitles(payload: unknown): CaptionCue[] {
+  if (!payload || typeof payload !== 'object' || !('body' in payload) || !Array.isArray(payload.body)) {
+    return [];
+  }
+  const cues: CaptionCue[] = [];
+  for (const line of payload.body) {
+    if (!Number.isFinite(line?.from) || !Number.isFinite(line.to) || typeof line.content !== 'string') continue;
+    const startMs = Math.round(line.from * 1000);
+    const endMs = Math.round(line.to * 1000);
+    if (startMs < 0 || endMs <= startMs) continue;
+    const text = cleanCaptionText(decodeXmlEntities(line.content.replace(/<[^>]+>/g, ' ')));
+    if (text) cues.push({ id: cues.length, startMs, endMs, text });
+  }
+  return cues.sort((a, b) => a.startMs - b.startMs);
+}
+
 /**
  * Parse YouTube `fmt=json3` timedtext into clean cues.
  * Handles BOTH manual punctuated captions AND unpunctuated rolling ASR captions

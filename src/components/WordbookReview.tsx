@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import { playPronunciation } from '../lib/audio';
 import { formatTimestamp, splitHighlightedSentence } from '../lib/format';
-import { buildYouTubeTimestampUrl, pickPrimaryContext } from '../lib/storage';
+import { pickPrimaryContext } from '../lib/storage';
+import { buildVideoTimestampUrl } from '../lib/video-url';
 import type { AccentType, SavedWordRecord, WordContextSource } from '../lib/types';
 import { ExamTagBadges } from './Badge';
 
@@ -445,7 +446,7 @@ export const WordbookReview: React.FC<WordbookReviewProps> = ({
             {revealed && activeCtx.videoId && (
               <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.06] flex items-center justify-between text-[12px]">
                 <a
-                  href={buildYouTubeTimestampUrl(activeCtx.videoId, activeCtx.timestampSec)}
+                  href={buildVideoTimestampUrl(activeCtx.videoId, activeCtx.timestampSec)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 hover:underline font-medium truncate max-w-[85%]"

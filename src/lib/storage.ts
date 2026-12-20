@@ -1,4 +1,5 @@
 import { browser, type Browser } from 'wxt/browser';
+import { buildVideoTimestampUrl } from './video-url';
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from './constants';
 import type {
   AIWordExplanation,
@@ -28,7 +29,7 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
       seen.add(key);
       contexts.push({
         videoId: ctx.videoId || '',
-        videoTitle: ctx.videoTitle || 'YouTube Video',
+        videoTitle: ctx.videoTitle || '未命名视频',
         sentence: ctx.sentence || '',
         timestampSec: Math.max(0, Math.floor(ctx.timestampSec || 0)),
         aiMeaning: ctx.aiMeaning,
@@ -40,7 +41,7 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
     contexts = [
       {
         videoId: raw.videoId || '',
-        videoTitle: raw.videoTitle || 'YouTube Video',
+        videoTitle: raw.videoTitle || '未命名视频',
         sentence: raw.sentence || '',
         timestampSec: Math.max(0, Math.floor(raw.timestampSec || 0)),
         aiMeaning: raw.aiMeaning,
@@ -229,7 +230,7 @@ export function mergeSavedWordEncounters(
     // New distinct video encounter! Prepend context (capped) & increment encounterCount
     const newCtx: WordContextSource = {
       videoId: enc.videoId,
-      videoTitle: enc.videoTitle || 'YouTube Video',
+      videoTitle: enc.videoTitle || '未命名视频',
       sentence: enc.sentence,
       timestampSec: Math.max(0, Math.floor(enc.timestampSec)),
       aiMeaning: enc.aiMeaning,
@@ -438,11 +439,6 @@ function escapeCsvCell(value: string): string {
   return safe;
 }
 
-export function buildYouTubeTimestampUrl(videoId: string, seconds: number): string {
-  const sec = Math.max(0, Math.floor(seconds));
-  return `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}&t=${sec}s`;
-}
-
 export function pickPrimaryContext(
   word: SavedWordRecord,
   preferredVideoId?: string,
@@ -478,7 +474,7 @@ export function exportSavedWordsToCSV(
     'Example Sentence',
     'Tags',
     'Video Title',
-    'YouTube Link',
+    'Video Link',
   ];
   const rows = words.map((w) => {
     const ctx = pickPrimaryContext(w, preferredVideoId);
@@ -491,7 +487,7 @@ export function exportSavedWordsToCSV(
       ctx?.sentence ?? w.sentence,
       w.tags.join(' '),
       ctx?.videoTitle ?? w.videoTitle,
-      ctx?.videoId ? buildYouTubeTimestampUrl(ctx.videoId, ctx.timestampSec) : '',
+      ctx?.videoId ? buildVideoTimestampUrl(ctx.videoId, ctx.timestampSec) : '',
     ];
   });
   const lines = [header, ...rows].map((row) => row.map(escapeCsvCell).join(','));
@@ -525,7 +521,7 @@ export function exportSavedWordsToAnkiTSV(
         : w.contexts;
       const contextBlocks = (orderedContexts.length > 0 ? orderedContexts.slice(0, 2) : primary ? [primary] : [])
         .map((ctx) => {
-          const url = ctx.videoId ? buildYouTubeTimestampUrl(ctx.videoId, ctx.timestampSec) : '';
+          const url = ctx.videoId ? buildVideoTimestampUrl(ctx.videoId, ctx.timestampSec) : '';
           const linkHtml = url
             ? `<div style="margin-top:2px;font-size:0.82em"><a href="${url}">${cleanTab(ctx.videoTitle)} (${Math.floor(ctx.timestampSec)}s)</a></div>`
             : '';

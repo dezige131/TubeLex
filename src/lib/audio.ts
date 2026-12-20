@@ -43,7 +43,7 @@ function speakWithWebSpeech(word: string, accent: AccentType): Promise<void> {
 }
 
 /**
- * Play natural pronunciation audio via background proxy (bypasses YouTube CSP/CORS),
+ * Play natural pronunciation audio via background proxy (avoids page CSP/CORS restrictions),
  * with seamless fallback to Web Speech API TTS if offline or unavailable.
  */
 export async function playPronunciation(word: string, accent: AccentType = 'us'): Promise<void> {

@@ -311,7 +311,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  // Stop YouTube player click/dblclick handlers from triggering when interacting with the strip
+  // Stop player click/dblclick handlers from triggering when interacting with the strip
   const swallowPlayerEvent = (e: React.SyntheticEvent) => {
     e.stopPropagation();
   };
@@ -520,7 +520,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                       {/* Top line: word + phonetic + audio + quick actions */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-baseline gap-1.5 min-w-0">
-                          <span className="text-[14.5px] font-bold tracking-tight truncate text-slate-950 dark:text-white">
+                          <span className="text-[14.5px] font-bold tracking-tight shrink-0 max-w-full truncate text-slate-950 dark:text-white">
                             {item.lemma}
                           </span>
                           {item.entry.phonetic && (

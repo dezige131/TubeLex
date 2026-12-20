@@ -86,7 +86,7 @@ export default function PopupApp() {
             <div>
               <div className="text-[14.5px] font-bold tracking-tight leading-tight">TubeLex</div>
               <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                YouTube 英语生词伴学 · 离线词典版
+                YouTube / B 站英语生词伴学
               </div>
             </div>
           </div>
@@ -288,9 +288,18 @@ export default function PopupApp() {
               type="button"
               onClick={() => browser.tabs.create({ url: 'https://www.youtube.com' })}
               title="打开 YouTube"
-              className="px-3.5 py-2.5 rounded-xl text-[12.5px] font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm inline-flex items-center gap-1 transition-colors"
+              className="px-2.5 py-2.5 rounded-xl text-[12.5px] font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm inline-flex items-center gap-1 transition-colors"
             >
               YouTube
+              <ExternalLink className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => browser.tabs.create({ url: 'https://www.bilibili.com/' })}
+              title="打开哔哩哔哩"
+              className="px-2.5 py-2.5 rounded-xl text-[12.5px] font-semibold bg-sky-500 hover:bg-sky-600 text-white shadow-sm inline-flex items-center gap-1 transition-colors"
+            >
+              B 站
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
           </div>

@@ -69,6 +69,11 @@ export interface SubtitleTrackResult {
   cues: CaptionCue[];
 }
 
+export type SubtitleFetchOutcome =
+  | { status: 'ok'; track: SubtitleTrackResult }
+  | { status: 'no_english'; videoId: string; videoTitle: string }
+  | { status: 'error'; message: string };
+
 export interface WordOccurrence {
   id: string;           // `${lemma}@${startMs}`
   lemma: string;
