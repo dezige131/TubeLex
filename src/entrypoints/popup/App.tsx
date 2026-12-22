@@ -4,12 +4,11 @@ import {
   BookMarked,
   CheckCircle2,
   ExternalLink,
-  Eye,
-  EyeOff,
   Monitor,
   Moon,
   Settings,
   Sparkles,
+  Subtitles,
   Sun,
   Volume2,
 } from 'lucide-react';
@@ -221,35 +220,63 @@ export default function PopupApp() {
               </div>
             )}
 
-            {/* Accent & Floating Quick Toggles */}
-            <div className="pt-2 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() =>
-                  patchSettings({ accent: settings.accent === 'us' ? 'uk' : 'us' })
-                }
-                className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[12px] font-medium bg-slate-100 hover:bg-slate-200/80 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-zinc-200 transition-colors"
-              >
-                <Volume2 className="w-3.5 h-3.5 text-rose-500" />
-                {settings.accent === 'uk' ? '英式发音 (UK)' : '美式发音 (US)'}
-              </button>
+            {/* Player Display Mode & Accent Controls */}
+            <div className="pt-2 border-t border-slate-100 dark:border-white/[0.06] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-slate-700 dark:text-zinc-300">
+                  播放器显示
+                </span>
+                <div className="inline-flex p-0.5 rounded-lg bg-slate-100 dark:bg-white/[0.07]">
+                  {(
+                    [
+                      { id: 'inline', label: '行内注释' },
+                      { id: 'floating', label: '悬浮条' },
+                      { id: 'off', label: '关闭' },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => patchSettings({ playerOverlayMode: mode.id })}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                        settings.playerOverlayMode === mode.id
+                          ? 'bg-white text-slate-900 shadow-sm dark:bg-[#2a2a33] dark:text-white'
+                          : 'text-slate-500 dark:text-zinc-400'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => patchSettings({ floatingEnabled: !settings.floatingEnabled })}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
-                  settings.floatingEnabled
-                    ? 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-300'
-                    : 'bg-slate-100 text-slate-500 dark:bg-white/[0.06] dark:text-zinc-400'
-                }`}
-              >
-                {settings.floatingEnabled ? (
-                  <Eye className="w-3.5 h-3.5" />
-                ) : (
-                  <EyeOff className="w-3.5 h-3.5" />
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patchSettings({ accent: settings.accent === 'us' ? 'uk' : 'us' })
+                  }
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[12px] font-medium bg-slate-100 hover:bg-slate-200/80 text-slate-700 dark:bg-white/[0.06] dark:hover:bg-white/[0.11] dark:text-zinc-200 transition-colors"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-rose-500" />
+                  {settings.accent === 'uk' ? '英式发音 (UK)' : '美式发音 (US)'}
+                </button>
+
+                {settings.playerOverlayMode === 'inline' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      patchSettings({
+                        inlineStyle: settings.inlineStyle === 'ruby' ? 'bracket' : 'ruby',
+                      })
+                    }
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[12px] font-medium bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-500/15 dark:text-violet-300 dark:hover:bg-violet-500/25 transition-colors"
+                  >
+                    <Subtitles className="w-3.5 h-3.5" />
+                    {settings.inlineStyle === 'ruby' ? '词顶注音' : '行内夹注'}
+                  </button>
                 )}
-                悬浮生词条
-              </button>
+              </div>
             </div>
           </div>
 

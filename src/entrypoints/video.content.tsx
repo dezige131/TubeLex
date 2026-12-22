@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { browser } from 'wxt/browser';
 import { FloatingStrip } from '../components/FloatingStrip';
+import { InlineSubtitleOverlay } from '../components/InlineSubtitleOverlay';
 import { SidebarPanel, type PanelStatus } from '../components/SidebarPanel';
 import { explainWordsWithAI } from '../lib/ai';
 import { DEFAULT_SETTINGS } from '../lib/constants';
 import { DictionaryEngine, loadDictionaryEngine } from '../lib/dictionary';
 import { resolvePageDarkTheme } from '../lib/format';
+import { findActiveCue } from '../lib/inline-subtitle';
 import {
   addKnownWords,
   getKnownWords,
@@ -35,10 +37,12 @@ interface AppState {
   status: PanelStatus;
   errorMessage?: string;
   track: SubtitleTrackResult | null;
+  dictEngine: DictionaryEngine | null;
   items: VideoVocabItem[];
   timeline: WordOccurrence[];
   currentTimeMs: number;
   isPlaying: boolean;
+  controlsVisible: boolean;
   seekGeneration: number;
   settings: UserSettings;
   isDark: boolean;
@@ -52,6 +56,8 @@ interface AppState {
   positioningMode: boolean;
 }
 
+const NATIVE_CAPTION_STYLE_ID = 'tubelex-native-caption-style';
+
 class TubeLexStore {
   private state: AppState;
   private listeners = new Set<() => void>();
@@ -60,16 +66,22 @@ class TubeLexStore {
   private pausedByHover = false;
   private videoEl: HTMLVideoElement | null = null;
   private lastTimeEmit = 0;
+  private lastInlineCueId: number | null = null;
+  private inlineSyncTimer: number | null = null;
+  private controlsObserver: MutationObserver | null = null;
+  private observedPlayerEl: Element | null = null;
 
   constructor(private readonly site: VideoSite) {
     this.state = {
       videoId: null,
       status: 'loading',
       track: null,
+      dictEngine: null,
       items: [],
       timeline: [],
       currentTimeMs: 0,
       isPlaying: false,
+      controlsVisible: false,
       seekGeneration: 0,
       settings: structuredClone(DEFAULT_SETTINGS),
       isDark: resolvePageDarkTheme('auto'),
@@ -95,7 +107,100 @@ class TubeLexStore {
 
   private setState(patch: Partial<AppState>) {
     this.state = { ...this.state, ...patch };
+    this.syncNativeCaptionVisibility();
+    this.syncInlineClock();
     this.listeners.forEach((fn) => fn());
+  }
+
+  private syncNativeCaptionVisibility() {
+    const shouldHide =
+      this.state.status === 'ready' &&
+      this.state.settings.playerOverlayMode === 'inline' &&
+      this.state.settings.inlineHideNativeCaptions;
+
+    const existing = document.getElementById(NATIVE_CAPTION_STYLE_ID);
+    if (shouldHide) {
+      if (!existing) {
+        const styleEl = document.createElement('style');
+        styleEl.id = NATIVE_CAPTION_STYLE_ID;
+        styleEl.textContent = `${this.site.nativeCaptionSelector} { opacity: 0 !important; pointer-events: none !important; }`;
+        (document.head || document.documentElement).appendChild(styleEl);
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+  }
+
+  private syncInlineClock() {
+    const shouldRun =
+      this.state.status === 'ready' &&
+      this.state.settings.playerOverlayMode === 'inline' &&
+      this.state.isPlaying &&
+      Boolean(this.videoEl);
+
+    if (shouldRun && this.inlineSyncTimer === null) {
+      this.inlineSyncTimer = window.setInterval(this.tickInlineClock, 60);
+    } else if (!shouldRun && this.inlineSyncTimer !== null) {
+      window.clearInterval(this.inlineSyncTimer);
+      this.inlineSyncTimer = null;
+    }
+  }
+
+  private tickInlineClock = () => {
+    const video = this.videoEl;
+    const track = this.state.track;
+    if (!video || !track || video.paused || video.ended) return;
+
+    const cues = track.displayCues ?? track.cues;
+    const nowMs = Math.round(video.currentTime * 1000);
+    const active = findActiveCue(cues, nowMs);
+    const activeId = active ? active.id : null;
+    if (activeId !== this.lastInlineCueId) {
+      this.lastInlineCueId = activeId;
+      this.lastTimeEmit = performance.now();
+      this.state = { ...this.state, currentTimeMs: nowMs };
+      this.listeners.forEach((fn) => fn());
+    }
+  };
+
+  attachPlayerElement(player: Element | null) {
+    if (this.observedPlayerEl === player) return;
+    this.controlsObserver?.disconnect();
+    this.controlsObserver = null;
+    this.observedPlayerEl = player;
+
+    if (!player) {
+      if (this.state.controlsVisible) {
+        this.setState({ controlsVisible: false });
+      }
+      return;
+    }
+
+    const target = player.closest('.bpx-player-container') || player;
+    const syncControls = () => {
+      const visible = this.site.isControlsVisible(player);
+      if (visible !== this.state.controlsVisible) {
+        this.setState({ controlsVisible: visible });
+      }
+    };
+
+    syncControls();
+    this.controlsObserver = new MutationObserver(syncControls);
+    this.controlsObserver.observe(target, {
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  }
+
+  cleanup() {
+    if (this.inlineSyncTimer !== null) {
+      window.clearInterval(this.inlineSyncTimer);
+      this.inlineSyncTimer = null;
+    }
+    this.controlsObserver?.disconnect();
+    this.controlsObserver = null;
+    this.observedPlayerEl = null;
+    document.getElementById(NATIVE_CAPTION_STYLE_ID)?.remove();
   }
 
   async init() {
@@ -131,6 +236,8 @@ class TubeLexStore {
         this.setState({
           settings: nextSettings,
           isDark: resolvePageDarkTheme(nextSettings.theme),
+          positioningMode:
+            nextSettings.playerOverlayMode === 'floating' ? this.state.positioningMode : false,
         });
         this.recomputeVocabulary();
       },
@@ -184,6 +291,7 @@ class TubeLexStore {
   private handleSeeked = () => {
     const video = this.videoEl;
     if (!video) return;
+    this.lastInlineCueId = null;
     this.setState({
       currentTimeMs: Math.round(video.currentTime * 1000),
       seekGeneration: this.state.seekGeneration + 1,
@@ -225,6 +333,7 @@ class TubeLexStore {
   async loadVideo(videoId: string | null) {
     const token = ++this.activeLoadToken;
     this.pausedByHover = false;
+    this.lastInlineCueId = null;
 
     this.setState({
       videoId,
@@ -275,6 +384,7 @@ class TubeLexStore {
       this.setState({
         status: 'ready',
         track: outcome.track,
+        dictEngine: dict,
         aiMap: cachedAI,
       });
       this.recomputeVocabulary();
@@ -315,6 +425,8 @@ class TubeLexStore {
     this.setState({
       settings: next,
       isDark: resolvePageDarkTheme(next.theme),
+      positioningMode:
+        next.playerOverlayMode === 'floating' ? this.state.positioningMode : false,
     });
     this.recomputeVocabulary();
   };
@@ -324,8 +436,8 @@ class TubeLexStore {
   };
 
   setPositioningMode = (active: boolean) => {
-    if (active && !this.state.settings.floatingEnabled) {
-      void this.updateUserSettings({ floatingEnabled: true });
+    if (active && this.state.settings.playerOverlayMode !== 'floating') {
+      void this.updateUserSettings({ playerOverlayMode: 'floating' });
     }
     this.setState({ positioningMode: active });
   };
@@ -499,9 +611,33 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
   );
 };
 
-const FloatingApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
+const PlayerOverlayApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
   const s = useTubeLexStore(store);
   if (s.status !== 'ready' && !s.positioningMode) return null;
+
+  if (!s.positioningMode && s.settings.playerOverlayMode === 'inline') {
+    const displayCues = s.track?.displayCues ?? s.track?.cues ?? [];
+    return (
+      <InlineSubtitleOverlay
+        cues={displayCues}
+        dictEngine={s.dictEngine}
+        items={s.items}
+        currentTimeMs={s.currentTimeMs}
+        seekGeneration={s.seekGeneration}
+        settings={s.settings}
+        isDark={s.isDark}
+        controlsVisible={s.controlsVisible}
+        savedLemmas={s.savedLemmas}
+        knownWords={s.knownWords}
+        aiMap={s.aiMap}
+        onMarkKnown={store.markKnown}
+        onToggleSave={store.toggleSaveWord}
+        onUpdateSettings={store.updateUserSettings}
+        onHoverPauseChange={store.handleHoverPauseChange}
+      />
+    );
+  }
+
   return (
     <FloatingStrip
       items={s.items}
@@ -523,7 +659,7 @@ const FloatingApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
             typeof locked === 'boolean' ? locked : !s.settings.floatingPositionLocked,
         })
       }
-      onHideFloating={() => store.updateUserSettings({ floatingEnabled: false })}
+      onHideFloating={() => store.updateUserSettings({ playerOverlayMode: 'off' })}
       onHoverPauseChange={store.handleHoverPauseChange}
     />
   );
@@ -569,6 +705,8 @@ export default defineContentScript({
       floatingHost = null;
 
       store.attachVideoElement(null);
+      store.attachPlayerElement(null);
+      store.cleanup();
       void store.loadVideo(null);
     }
 
@@ -600,9 +738,10 @@ export default defineContentScript({
         moviePlayer.appendChild(host);
         floatingHost = host;
         floatingRoot = ReactDOM.createRoot(mountPoint);
-        floatingRoot.render(<FloatingApp store={store} />);
+        floatingRoot.render(<PlayerOverlayApp store={store} />);
       }
 
+      store.attachPlayerElement(moviePlayer);
       store.attachVideoElement(site.video());
     }
 
