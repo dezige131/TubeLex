@@ -4,6 +4,8 @@ import { DEFAULT_SETTINGS, STORAGE_KEYS } from './constants';
 import type {
   AIWordExplanation,
   BackupPayload,
+  InlineAnnotationStyle,
+  PlayerOverlayMode,
   SavedWordRecord,
   UserSettings,
   WordContextSource,
@@ -82,11 +84,36 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
   };
 }
 
-function mergeSettings(raw: Partial<UserSettings> | undefined): UserSettings {
+function normalizeOverlayMode(
+  mode: unknown,
+  floatingEnabled?: boolean,
+): PlayerOverlayMode {
+  if (mode === 'floating' || mode === 'inline' || mode === 'off') {
+    return mode;
+  }
+  if (typeof floatingEnabled === 'boolean') {
+    return floatingEnabled ? 'floating' : 'off';
+  }
+  return DEFAULT_SETTINGS.playerOverlayMode;
+}
+
+function normalizeInlineStyle(style: unknown): InlineAnnotationStyle {
+  return style === 'bracket' ? 'bracket' : 'ruby';
+}
+
+export function mergeSettings(raw: Partial<UserSettings> | undefined): UserSettings {
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
+  const playerOverlayMode = normalizeOverlayMode(raw.playerOverlayMode, raw.floatingEnabled);
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    playerOverlayMode,
+    inlineStyle: normalizeInlineStyle(raw.inlineStyle),
+    inlineHideNativeCaptions:
+      typeof raw.inlineHideNativeCaptions === 'boolean'
+        ? raw.inlineHideNativeCaptions
+        : DEFAULT_SETTINGS.inlineHideNativeCaptions,
+    floatingEnabled: playerOverlayMode === 'floating',
     floatingPosition: {
       ...DEFAULT_SETTINGS.floatingPosition,
       ...(raw.floatingPosition ?? {}),
@@ -105,9 +132,25 @@ export async function getSettings(): Promise<UserSettings> {
 
 export async function updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
   const current = await getSettings();
+  let nextOverlayMode = current.playerOverlayMode;
+  if (patch.playerOverlayMode !== undefined) {
+    nextOverlayMode = normalizeOverlayMode(patch.playerOverlayMode, patch.floatingEnabled);
+  } else if (typeof patch.floatingEnabled === 'boolean') {
+    if (patch.floatingEnabled) {
+      nextOverlayMode = 'floating';
+    } else if (current.playerOverlayMode === 'floating') {
+      nextOverlayMode = 'off';
+    }
+  }
   const next: UserSettings = {
     ...current,
     ...patch,
+    playerOverlayMode: nextOverlayMode,
+    inlineStyle:
+      patch.inlineStyle !== undefined
+        ? normalizeInlineStyle(patch.inlineStyle)
+        : current.inlineStyle,
+    floatingEnabled: nextOverlayMode === 'floating',
     floatingPosition: patch.floatingPosition
       ? { ...current.floatingPosition, ...patch.floatingPosition }
       : current.floatingPosition,

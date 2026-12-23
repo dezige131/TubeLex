@@ -15,6 +15,8 @@ export interface VideoSite {
   player: () => Element | null;
   sidebar: () => Element | null;
   insertSidebar: (parent: Element, host: HTMLElement) => void;
+  nativeCaptionSelector: string;
+  isControlsVisible: (player: Element) => boolean;
 }
 
 export const youtube: VideoSite = {
@@ -31,6 +33,10 @@ export const youtube: VideoSite = {
     const related = parent.querySelector(':scope > #related');
     if (related) related.before(host);
     else parent.prepend(host);
+  },
+  nativeCaptionSelector: '.ytp-caption-window-container',
+  isControlsVisible(player) {
+    return !player.classList.contains('ytp-autohide');
   },
 };
 
@@ -55,5 +61,11 @@ export const bilibili: VideoSite = {
     const uploader = parent.querySelector(':scope > .up-panel-container');
     if (uploader) uploader.after(host);
     else parent.prepend(host);
+  },
+  nativeCaptionSelector: '.bpx-player-subtitle-wrap',
+  isControlsVisible(player) {
+    const container = player.closest('.bpx-player-container') || player;
+    if (container.classList.contains('bpx-state-paused')) return true;
+    return !container.classList.contains('bpx-state-no-cursor');
   },
 };

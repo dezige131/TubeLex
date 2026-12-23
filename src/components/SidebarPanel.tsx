@@ -15,6 +15,7 @@ import {
   Settings,
   SlidersHorizontal,
   Sparkles,
+  Subtitles,
   Sun,
   Monitor,
   Volume2,
@@ -28,6 +29,7 @@ import {
 } from '../lib/constants';
 import type {
   ExamTag,
+  PlayerOverlayMode,
   SidebarTab,
   SortMode,
   SubtitleTrackResult,
@@ -65,6 +67,30 @@ interface SidebarPanelProps {
   onAIExplainSingle: (item: VideoVocabItem) => void;
   onOpenOptions: () => void;
 }
+
+const NEXT_OVERLAY_MODE: Record<PlayerOverlayMode, PlayerOverlayMode> = {
+  floating: 'inline',
+  inline: 'off',
+  off: 'floating',
+};
+
+const OVERLAY_MODE_META: Record<
+  PlayerOverlayMode,
+  { shortLabel: string; title: string }
+> = {
+  floating: {
+    shortLabel: '悬浮',
+    title: '当前：悬浮生词条（点击切换为行内注释字幕）',
+  },
+  inline: {
+    shortLabel: '行内',
+    title: '当前：行内注释字幕（点击关闭播放器内显示）',
+  },
+  off: {
+    shortLabel: '关闭',
+    title: '当前：已关闭播放器内显示（点击开启悬浮生词条）',
+  },
+};
 
 const NEXT_THEME: Record<ThemePreference, ThemePreference> = {
   auto: 'light',
@@ -289,32 +315,60 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onUpdateSettings({ floatingEnabled: !settings.floatingEnabled })}
-              title={settings.floatingEnabled ? '隐藏播放器悬浮生词条' : '显示播放器悬浮生词条'}
-              className={`p-1.5 rounded-lg transition-colors ${
-                settings.floatingEnabled
-                  ? 'text-rose-600 bg-rose-50 dark:text-rose-300 dark:bg-rose-500/15'
-                  : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+              onClick={() =>
+                onUpdateSettings({
+                  playerOverlayMode: NEXT_OVERLAY_MODE[settings.playerOverlayMode],
+                })
+              }
+              title={OVERLAY_MODE_META[settings.playerOverlayMode].title}
+              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold transition-colors ${
+                settings.playerOverlayMode === 'inline'
+                  ? 'text-violet-700 bg-violet-50 dark:text-violet-300 dark:bg-violet-500/15'
+                  : settings.playerOverlayMode === 'floating'
+                    ? 'text-rose-600 bg-rose-50 dark:text-rose-300 dark:bg-rose-500/15'
+                    : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
               }`}
             >
-              {settings.floatingEnabled ? (
+              {settings.playerOverlayMode === 'inline' ? (
+                <Subtitles className="w-3.5 h-3.5" />
+              ) : settings.playerOverlayMode === 'floating' ? (
                 <Eye className="w-3.5 h-3.5" />
               ) : (
                 <EyeOff className="w-3.5 h-3.5" />
               )}
+              <span>{OVERLAY_MODE_META[settings.playerOverlayMode].shortLabel}</span>
             </button>
-            <button
-              type="button"
-              onClick={onTogglePositioningMode}
-              title={positioningMode ? '完成悬浮窗位置调整' : '在视频画面上拖动调整悬浮窗位置'}
-              className={`p-1.5 rounded-lg transition-colors ${
-                positioningMode
-                  ? 'text-white bg-rose-500 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              <Move className="w-3.5 h-3.5" />
-            </button>
+            {settings.playerOverlayMode === 'inline' ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateSettings({
+                    inlineStyle: settings.inlineStyle === 'ruby' ? 'bracket' : 'ruby',
+                  })
+                }
+                title={
+                  settings.inlineStyle === 'ruby'
+                    ? '当前：词顶注音（点击切换行内夹注）'
+                    : '当前：行内夹注（点击切换词顶注音）'
+                }
+                className="px-1.5 py-1 rounded-lg text-[10.5px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 dark:text-amber-300 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 transition-colors"
+              >
+                {settings.inlineStyle === 'ruby' ? '顶注' : '夹注'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onTogglePositioningMode}
+                title={positioningMode ? '完成悬浮窗位置调整' : '在视频画面上拖动调整悬浮窗位置'}
+                className={`p-1.5 rounded-lg transition-colors ${
+                  positioningMode
+                    ? 'text-white bg-rose-500 shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                }`}
+              >
+                <Move className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onUpdateSettings({ theme: NEXT_THEME[settings.theme] })}
@@ -364,6 +418,77 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             {/* Expandable Quick Filter Drawer */}
             {showFilters && (
               <div className="px-3.5 py-3 bg-slate-50/90 dark:bg-[#121215] border-b border-slate-200/70 dark:border-white/[0.07] space-y-2.5 animate-fade-in">
+                {/* Player Overlay Mode Quick Switch */}
+                <div className="pb-2.5 border-b border-slate-200/70 dark:border-white/[0.07] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11.5px] font-semibold text-slate-600 dark:text-zinc-300">
+                      播放器显示
+                    </span>
+                    <div className="inline-flex rounded-lg p-0.5 bg-slate-200/75 dark:bg-white/[0.07]">
+                      {(
+                        [
+                          { id: 'inline', label: '行内注释' },
+                          { id: 'floating', label: '悬浮词条' },
+                          { id: 'off', label: '关闭' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => onUpdateSettings({ playerOverlayMode: m.id })}
+                          className={`px-2 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                            settings.playerOverlayMode === m.id
+                              ? 'bg-white text-slate-900 shadow-sm dark:bg-[#26262d] dark:text-white'
+                              : 'text-slate-600 dark:text-zinc-400'
+                          }`}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.playerOverlayMode === 'inline' && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="inline-flex rounded-lg p-0.5 bg-slate-200/70 dark:bg-white/[0.06]">
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ inlineStyle: 'ruby' })}
+                          className={`px-2 py-0.5 rounded-md font-medium transition-all ${
+                            settings.inlineStyle === 'ruby'
+                              ? 'bg-white text-slate-900 shadow-sm dark:bg-[#26262d] dark:text-white'
+                              : 'text-slate-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          词顶注音
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onUpdateSettings({ inlineStyle: 'bracket' })}
+                          className={`px-2 py-0.5 rounded-md font-medium transition-all ${
+                            settings.inlineStyle === 'bracket'
+                              ? 'bg-white text-slate-900 shadow-sm dark:bg-[#26262d] dark:text-white'
+                              : 'text-slate-500 dark:text-zinc-400'
+                          }`}
+                        >
+                          行内夹注
+                        </button>
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={settings.inlineHideNativeCaptions}
+                          onChange={(e) =>
+                            onUpdateSettings({ inlineHideNativeCaptions: e.target.checked })
+                          }
+                          className="w-3.5 h-3.5 accent-violet-500 cursor-pointer"
+                        />
+                        <span>隐藏原生字幕</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
                 {/* Filter Mode Toggle */}
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11.5px] font-semibold text-slate-600 dark:text-zinc-300">

@@ -81,3 +81,43 @@ option {
 .tl-linger-paused {
   animation-play-state: paused !important;
 }
+
+/* Inline annotated subtitle stage (scales cleanly from regular to theater & fullscreen) */
+.tl-inline-stage {
+  container-type: inline-size;
+}
+
+.tl-inline-caption {
+  font-size: clamp(15px, 2.15cqw, 28px);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.72);
+}
+
+.tl-inline-caption-ruby {
+  line-height: 2.05;
+}
+
+.tl-inline-caption-bracket {
+  line-height: 1.5;
+}
+
+.tl-ruby {
+  ruby-position: over;
+  ruby-align: center;
+}
+
+.tl-ruby-gloss {
+  font-size: max(11px, 0.54em);
+  line-height: 1.25;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
+  user-select: none;
+}
+
+.tl-bracket-gloss {
+  font-size: max(11.5px, 0.62em);
+  font-weight: 500;
+  margin-left: 0.18em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  user-select: none;
+}

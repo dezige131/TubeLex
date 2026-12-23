@@ -1251,7 +1251,7 @@ export default function OptionsApp() {
 
                 {/* Playback Floating Strip & Pronunciation */}
                 <section className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 space-y-4">
-                  <h3 className="text-[15px] font-bold">随播悬浮条与读音偏好</h3>
+                  <h3 className="text-[15px] font-bold">随播显示模式与读音偏好</h3>
 
                   <div className="flex items-center justify-between gap-4">
                     <div>
@@ -1278,26 +1278,124 @@ export default function OptionsApp() {
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-4">
+                  {/* Player Display Mode Picker */}
+                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-2.5">
                     <div>
-                      <div className="text-[13.5px] font-semibold">开启播放器内悬浮生词条</div>
+                      <div className="text-[13.5px] font-semibold">播放器内生词显示模式</div>
                       <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                        兼容常规、影院与全屏模式，不修改播放器原生字幕
+                        可在常规、影院与全屏模式下实时切换，随时在右侧栏顶部一键切换
                       </p>
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.floatingEnabled}
-                      onChange={(e) => patchSettings({ floatingEnabled: e.target.checked })}
-                      className="w-5 h-5 accent-rose-500 cursor-pointer"
-                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {(
+                        [
+                          {
+                            id: 'inline',
+                            title: '行内注释字幕',
+                            badge: 'NEW',
+                            desc: '直接在英文字幕中嵌入极简中文注释，零视线跳转，悬停查全义/标熟/收藏',
+                            activeClass:
+                              'border-violet-500 bg-violet-50/70 dark:bg-violet-500/[0.12] ring-1 ring-violet-500/30',
+                          },
+                          {
+                            id: 'floating',
+                            title: '悬浮生词条',
+                            desc: '在画面上方独立队列展示生词卡，可自由拖动定位，不遮挡原生字幕',
+                            activeClass:
+                              'border-rose-500 bg-rose-50/70 dark:bg-rose-500/[0.12] ring-1 ring-rose-500/30',
+                          },
+                          {
+                            id: 'off',
+                            title: '关闭播放器内显示',
+                            desc: '播放器画面保持纯净，仅使用右侧栏生词预习与随播时间轴',
+                            activeClass:
+                              'border-slate-500 bg-slate-100/80 dark:bg-white/[0.08] ring-1 ring-slate-400/30',
+                          },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => patchSettings({ playerOverlayMode: opt.id })}
+                          className={`text-left p-3 rounded-xl border transition-all ${
+                            settings.playerOverlayMode === opt.id
+                              ? opt.activeClass
+                              : 'border-slate-200 dark:border-white/10 hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 text-[13px] font-bold">
+                            <span>{opt.title}</span>
+                            {'badge' in opt && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-violet-500 text-white leading-none">
+                                {opt.badge}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1 text-[11.5px] leading-relaxed text-slate-500 dark:text-zinc-400">
+                            {opt.desc}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
                   </div>
+
+                  {/* Inline Mode Specific Settings */}
+                  {settings.playerOverlayMode === 'inline' && (
+                    <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-3.5">
+                      <div className="flex items-center justify-between gap-4 flex-wrap">
+                        <div>
+                          <div className="text-[13.5px] font-semibold">行内注释排版样式</div>
+                          <p className="text-[12px] text-slate-500 dark:text-zinc-400">
+                            词顶注音不打断英文横向语流；行内夹注单行更紧凑
+                          </p>
+                        </div>
+                        <div className="inline-flex p-0.5 rounded-xl bg-slate-100 dark:bg-white/[0.07]">
+                          {(
+                            [
+                              { id: 'ruby', label: '词顶注音（推荐）' },
+                              { id: 'bracket', label: '行内括号夹注' },
+                            ] as const
+                          ).map((st) => (
+                            <button
+                              key={st.id}
+                              type="button"
+                              onClick={() => patchSettings({ inlineStyle: st.id })}
+                              className={`px-3 py-1.5 rounded-lg text-[12px] font-semibold transition-all ${
+                                settings.inlineStyle === st.id
+                                  ? 'bg-white text-slate-900 shadow-sm dark:bg-[#26262f] dark:text-white'
+                                  : 'text-slate-500 dark:text-zinc-400'
+                              }`}
+                            >
+                              {st.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-4">
+                        <div>
+                          <div className="text-[13.5px] font-semibold">自动隐藏平台原生字幕</div>
+                          <p className="text-[12px] text-slate-500 dark:text-zinc-400">
+                            开启行内注释时隐藏 YouTube / B 站原生字幕层避免重叠，切换模式后无损恢复
+                          </p>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={settings.inlineHideNativeCaptions}
+                          onChange={(e) =>
+                            patchSettings({ inlineHideNativeCaptions: e.target.checked })
+                          }
+                          className="w-5 h-5 accent-violet-500 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-4">
                     <div>
-                      <div className="text-[13.5px] font-semibold">鼠标悬停悬浮词卡自动暂停视频</div>
+                      <div className="text-[13.5px] font-semibold">鼠标悬停字幕/词卡自动暂停视频</div>
                       <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                        方便从容听发音、看释义或点击标熟/收藏，移开鼠标自动恢复播放
+                        方便从容听发音、看完整释义或点击标熟/收藏，移开鼠标自动恢复播放
                       </p>
                     </div>
                     <input
@@ -1308,6 +1406,8 @@ export default function OptionsApp() {
                     />
                   </div>
 
+                  {settings.playerOverlayMode === 'floating' && (
+                    <>
                   <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <div className="flex justify-between text-[13px] font-semibold mb-1.5">
@@ -1542,6 +1642,8 @@ export default function OptionsApp() {
                       </div>
                     </div>
                   </div>
+                    </>
+                  )}
                 </section>
               </div>
             )}
