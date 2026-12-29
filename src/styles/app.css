@@ -96,3 +96,16 @@ option {
   border-width: 2px;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
 }
+
+/* Smooth 4-slot ring plane-scale preview carousel */
+.tl-carousel-slot {
+  transition:
+    transform 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 460ms ease,
+    filter 460ms ease;
+  will-change: transform, opacity;
+}
+
+.tl-carousel-flank:hover {
+  filter: brightness(0.96) !important;
+}

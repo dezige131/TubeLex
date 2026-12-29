@@ -445,11 +445,11 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                 ? '悬浮窗位置已固定（点击锁图标可解锁拖动）'
                 : '按住拖动自定义悬浮窗位置，或点下方锁图标固定位置'
             }
-            className={`self-stretch flex flex-col items-center justify-center gap-1 px-1.5 rounded-xl shadow-lg border transition-all ${
+            className={`self-stretch flex flex-col items-center justify-center gap-1 px-1.5 shadow-lg border transition-all ${
               isLocked
                 ? 'cursor-default opacity-0 group-hover/strip:opacity-95'
                 : dragging
-                  ? 'cursor-grabbing bg-rose-500 text-white border-rose-500 scale-105'
+                  ? 'rounded-xl cursor-grabbing bg-rose-500 text-white border-rose-500 scale-105'
                   : 'cursor-grab opacity-75 hover:opacity-100'
             }`}
           >
@@ -510,7 +510,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                       maxWidth: `${Math.round(255 * cardVisuals.scale)}px`,
                       padding: `${Math.round(8 * cardVisuals.scale)}px ${Math.round(12 * cardVisuals.scale)}px`,
                     }}
-                    className="relative overflow-hidden rounded-xl border shadow-xl"
+                    className="relative overflow-hidden border shadow-xl"
                   >
                     <div className="flex items-baseline gap-1.5">
                       <span
@@ -562,7 +562,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                         maxWidth: `${Math.round(265 * cardVisuals.scale)}px`,
                         padding: `${Math.round(8 * cardVisuals.scale)}px ${Math.round(12 * cardVisuals.scale)}px`,
                       }}
-                      className="animate-slide-in-up relative overflow-hidden rounded-xl border shadow-xl transition-all"
+                      className="animate-slide-in-up relative overflow-hidden border shadow-xl transition-all"
                     >
                       {/* Top line: word + phonetic + audio + quick actions */}
                       <div className="flex items-center justify-between gap-2">

@@ -70,6 +70,20 @@ export function isLightColor(hex: string): boolean {
   return getRelativeLuminance(hex) > 0.38;
 }
 
+function normalizeBlurPx(
+  blurPx: unknown,
+  legacyBlur: unknown,
+  fallbackPx: number,
+): number {
+  if (typeof blurPx === 'number' && Number.isFinite(blurPx)) {
+    return Math.round(clampNumber(blurPx, 0, 24, fallbackPx));
+  }
+  if (typeof legacyBlur === 'boolean') {
+    return legacyBlur ? fallbackPx : 0;
+  }
+  return fallbackPx;
+}
+
 export function normalizeOverlayAppearance(
   raw?: Partial<{
     inlineBar: Partial<InlineBarAppearance>;
@@ -82,15 +96,23 @@ export function normalizeOverlayAppearance(
   const ip = raw?.inlinePopover;
   const fc = raw?.floatingCard;
 
+  const ibBlurPx = normalizeBlurPx(ib?.blurPx, ib?.blur, def.inlineBar.blurPx);
+  const ipBlurPx = normalizeBlurPx(ip?.blurPx, ip?.blur, def.inlinePopover.blurPx);
+  const fcBlurPx = normalizeBlurPx(fc?.blurPx, fc?.blur, def.floatingCard.blurPx);
+
   return {
     inlineBar: {
       scale: Math.round(clampNumber(ib?.scale, 0.75, 1.45, def.inlineBar.scale) * 100) / 100,
+      glossScale:
+        Math.round(clampNumber(ib?.glossScale, 0.7, 1.4, def.inlineBar.glossScale) * 100) / 100,
       bgColor: normalizeHexColor(ib?.bgColor, def.inlineBar.bgColor),
       bgOpacity: Math.round(clampNumber(ib?.bgOpacity, 0, 100, def.inlineBar.bgOpacity)),
       textColor: normalizeHexColor(ib?.textColor, def.inlineBar.textColor),
       glossColor: normalizeHexColor(ib?.glossColor, def.inlineBar.glossColor),
       aiGlossColor: normalizeHexColor(ib?.aiGlossColor, def.inlineBar.aiGlossColor),
-      blur: typeof ib?.blur === 'boolean' ? ib.blur : def.inlineBar.blur,
+      blur: ibBlurPx > 0,
+      blurPx: ibBlurPx,
+      borderRadius: Math.round(clampNumber(ib?.borderRadius, 0, 24, def.inlineBar.borderRadius)),
     },
     inlinePopover: {
       followTheme:
@@ -100,7 +122,12 @@ export function normalizeOverlayAppearance(
       bgOpacity: Math.round(clampNumber(ip?.bgOpacity, 15, 100, def.inlinePopover.bgOpacity)),
       textColor: normalizeHexColor(ip?.textColor, def.inlinePopover.textColor),
       meaningColor: normalizeHexColor(ip?.meaningColor, def.inlinePopover.meaningColor),
-      blur: typeof ip?.blur === 'boolean' ? ip.blur : def.inlinePopover.blur,
+      accentColor: normalizeHexColor(ip?.accentColor, def.inlinePopover.accentColor),
+      blur: ipBlurPx > 0,
+      blurPx: ipBlurPx,
+      borderRadius: Math.round(
+        clampNumber(ip?.borderRadius, 0, 24, def.inlinePopover.borderRadius),
+      ),
     },
     floatingCard: {
       followTheme:
@@ -111,7 +138,11 @@ export function normalizeOverlayAppearance(
       textColor: normalizeHexColor(fc?.textColor, def.floatingCard.textColor),
       meaningColor: normalizeHexColor(fc?.meaningColor, def.floatingCard.meaningColor),
       accentColor: normalizeHexColor(fc?.accentColor, def.floatingCard.accentColor),
-      blur: typeof fc?.blur === 'boolean' ? fc.blur : def.floatingCard.blur,
+      blur: fcBlurPx > 0,
+      blurPx: fcBlurPx,
+      borderRadius: Math.round(
+        clampNumber(fc?.borderRadius, 0, 24, def.floatingCard.borderRadius),
+      ),
     },
   };
 }
@@ -123,11 +154,14 @@ export interface ResolvedInlineBarVisuals {
   glossColor: string;
   aiGlossColor: string;
   scale: number;
+  glossScale: number;
+  borderRadius: number;
   isLightSurface: boolean;
   isTransparent: boolean;
   containerStyle: {
     backgroundColor: string;
     borderColor: string;
+    borderRadius: string;
     boxShadow: string;
     backdropFilter?: string;
     WebkitBackdropFilter?: string;
@@ -154,10 +188,13 @@ export function resolveInlineBarVisuals(
     DEFAULT_OVERLAY_APPEARANCE.inlineBar.aiGlossColor,
   );
   const scale = clampNumber(appearance.scale, 0.75, 1.45, 1);
+  const glossScale = clampNumber(appearance.glossScale, 0.7, 1.4, 1);
+  const blurPx = normalizeBlurPx(appearance.blurPx, appearance.blur, 12);
+  const borderRadius = Math.round(clampNumber(appearance.borderRadius, 0, 24, 12));
   const isTransparent = bgOpacity <= 4;
   const lightSurface = !isTransparent && bgOpacity >= 38 && isLightColor(bgColor);
 
-  const blurVal = !isTransparent && appearance.blur ? 'blur(12px)' : 'none';
+  const blurVal = !isTransparent && blurPx > 0 ? `blur(${blurPx}px)` : 'none';
   const borderColor = isTransparent
     ? 'transparent'
     : lightSurface
@@ -189,11 +226,14 @@ export function resolveInlineBarVisuals(
     glossColor,
     aiGlossColor,
     scale,
+    glossScale,
+    borderRadius,
     isLightSurface: lightSurface,
     isTransparent,
     containerStyle: {
       backgroundColor: isTransparent ? 'transparent' : hexToRgba(bgColor, bgOpacity),
       borderColor,
+      borderRadius: `${borderRadius}px`,
       boxShadow,
       backdropFilter: blurVal,
       WebkitBackdropFilter: blurVal,
@@ -219,10 +259,12 @@ export interface ResolvedCardVisuals {
   borderColor: string;
   accentColor: string;
   scale: number;
+  borderRadius: number;
   isLightSurface: boolean;
   cardStyle: {
     backgroundColor: string;
     borderColor: string;
+    borderRadius: string;
     color: string;
     backdropFilter?: string;
     WebkitBackdropFilter?: string;
@@ -239,11 +281,15 @@ export interface ResolvedCardVisuals {
 export function resolveEffectivePopoverColors(
   appearance: InlinePopoverAppearance,
   isDark: boolean,
-): { bgColor: string; textColor: string; meaningColor: string } {
+): { bgColor: string; textColor: string; meaningColor: string; accentColor: string } {
+  const accentColor = normalizeHexColor(
+    appearance.accentColor,
+    DEFAULT_OVERLAY_APPEARANCE.inlinePopover.accentColor,
+  );
   if (appearance.followTheme) {
     return isDark
-      ? { bgColor: '#14141a', textColor: '#fafafa', meaningColor: '#e4e4e7' }
-      : { bgColor: '#ffffff', textColor: '#020617', meaningColor: '#334155' };
+      ? { bgColor: '#14141a', textColor: '#fafafa', meaningColor: '#e4e4e7', accentColor }
+      : { bgColor: '#ffffff', textColor: '#020617', meaningColor: '#334155', accentColor };
   }
   return {
     bgColor: normalizeHexColor(appearance.bgColor, DEFAULT_OVERLAY_APPEARANCE.inlinePopover.bgColor),
@@ -255,6 +301,7 @@ export function resolveEffectivePopoverColors(
       appearance.meaningColor,
       DEFAULT_OVERLAY_APPEARANCE.inlinePopover.meaningColor,
     ),
+    accentColor,
   };
 }
 
@@ -262,17 +309,23 @@ export function resolveInlinePopoverVisuals(
   appearance: InlinePopoverAppearance,
   isDark: boolean,
 ): ResolvedCardVisuals {
-  const { bgColor, textColor, meaningColor } = resolveEffectivePopoverColors(appearance, isDark);
+  const { bgColor, textColor, meaningColor, accentColor } = resolveEffectivePopoverColors(
+    appearance,
+    isDark,
+  );
   const bgOpacity = Math.round(clampNumber(appearance.bgOpacity, 15, 100, 95));
   const scale = clampNumber(appearance.scale, 0.8, 1.35, 1);
+  const blurPx = normalizeBlurPx(appearance.blurPx, appearance.blur, 12);
+  const borderRadius = Math.round(clampNumber(appearance.borderRadius, 0, 24, 12));
   return buildCardVisuals({
     bgColor,
     bgOpacity,
     textColor,
     meaningColor,
-    accentColor: '#8b5cf6',
+    accentColor,
     scale,
-    blur: appearance.blur,
+    blurPx,
+    borderRadius,
   });
 }
 
@@ -313,6 +366,8 @@ export function resolveFloatingCardVisuals(
   );
   const bgOpacity = Math.round(clampNumber(appearance.bgOpacity, 15, 100, 90));
   const scale = clampNumber(appearance.scale, 0.8, 1.35, 1);
+  const blurPx = normalizeBlurPx(appearance.blurPx, appearance.blur, 12);
+  const borderRadius = Math.round(clampNumber(appearance.borderRadius, 0, 24, 12));
   return buildCardVisuals({
     bgColor,
     bgOpacity,
@@ -320,7 +375,8 @@ export function resolveFloatingCardVisuals(
     meaningColor,
     accentColor,
     scale,
-    blur: appearance.blur,
+    blurPx,
+    borderRadius,
   });
 }
 
@@ -331,10 +387,11 @@ function buildCardVisuals(opts: {
   meaningColor: string;
   accentColor: string;
   scale: number;
-  blur: boolean;
+  blurPx: number;
+  borderRadius: number;
 }): ResolvedCardVisuals {
   const lightSurface = isLightColor(opts.bgColor);
-  const blurVal = opts.blur ? 'blur(12px)' : 'none';
+  const blurVal = opts.blurPx > 0 ? `blur(${opts.blurPx}px)` : 'none';
   const borderColor = lightSurface
     ? 'rgba(15, 23, 42, 0.14)'
     : 'rgba(255, 255, 255, 0.16)';
@@ -349,26 +406,22 @@ function buildCardVisuals(opts: {
     borderColor,
     accentColor: opts.accentColor,
     scale: opts.scale,
+    borderRadius: opts.borderRadius,
     isLightSurface: lightSurface,
     cardStyle: {
       backgroundColor: hexToRgba(opts.bgColor, opts.bgOpacity),
       borderColor,
+      borderRadius: `${opts.borderRadius}px`,
       color: opts.textColor,
       backdropFilter: blurVal,
       WebkitBackdropFilter: blurVal,
     },
-    aiBoxStyle: lightSurface
-      ? {
-          backgroundColor: 'rgba(124, 58, 237, 0.08)',
-          borderColor: 'rgba(124, 58, 237, 0.24)',
-          color: '#4c1d95',
-        }
-      : {
-          backgroundColor: 'rgba(139, 92, 246, 0.16)',
-          borderColor: 'rgba(167, 139, 250, 0.28)',
-          color: '#ede9fe',
-        },
-    aiNoteColor: lightSurface ? 'rgba(91, 33, 182, 0.85)' : 'rgba(221, 214, 254, 0.85)',
+    aiBoxStyle: {
+      backgroundColor: hexToRgba(opts.accentColor, lightSurface ? 10 : 18),
+      borderColor: hexToRgba(opts.accentColor, lightSurface ? 28 : 34),
+      color: lightSurface ? opts.textColor : '#f5f3ff',
+    },
+    aiNoteColor: hexToRgba(opts.textColor, lightSurface ? 72 : 80),
     progressTrackColor: lightSurface ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.1)',
   };
 }
@@ -392,6 +445,8 @@ export const INLINE_BAR_PRESETS: InlineBarPreset[] = [
       glossColor: '#fcd34d',
       aiGlossColor: '#ddd6fe',
       blur: true,
+      blurPx: 12,
+      borderRadius: 12,
     },
   },
   {
@@ -405,6 +460,8 @@ export const INLINE_BAR_PRESETS: InlineBarPreset[] = [
       glossColor: '#fde047',
       aiGlossColor: '#c4b5fd',
       blur: false,
+      blurPx: 0,
+      borderRadius: 12,
     },
   },
   {
@@ -418,6 +475,8 @@ export const INLINE_BAR_PRESETS: InlineBarPreset[] = [
       glossColor: '#b45309',
       aiGlossColor: '#6d28d9',
       blur: true,
+      blurPx: 12,
+      borderRadius: 12,
     },
   },
   {
@@ -431,6 +490,8 @@ export const INLINE_BAR_PRESETS: InlineBarPreset[] = [
       glossColor: '#38bdf8',
       aiGlossColor: '#a78bfa',
       blur: true,
+      blurPx: 12,
+      borderRadius: 12,
     },
   },
   {
@@ -444,6 +505,8 @@ export const INLINE_BAR_PRESETS: InlineBarPreset[] = [
       glossColor: '#6ee7b7',
       aiGlossColor: '#c4b5fd',
       blur: true,
+      blurPx: 12,
+      borderRadius: 12,
     },
   },
 ];

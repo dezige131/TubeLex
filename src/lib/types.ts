@@ -150,12 +150,15 @@ export interface FloatingPosition {
 
 export interface InlineBarAppearance {
   scale: number;        // 0.75..1.45
+  glossScale: number;   // 0.70..1.40 (independent Chinese gloss size multiplier)
   bgColor: string;      // #rrggbb
   bgOpacity: number;    // 0..100
   textColor: string;    // #rrggbb
   glossColor: string;   // #rrggbb
   aiGlossColor: string; // #rrggbb
   blur: boolean;
+  blurPx: number;       // 0..24
+  borderRadius: number; // 0..24
 }
 
 export interface InlinePopoverAppearance {
@@ -165,7 +168,10 @@ export interface InlinePopoverAppearance {
   bgOpacity: number;    // 15..100
   textColor: string;    // #rrggbb
   meaningColor: string; // #rrggbb
+  accentColor: string;  // #rrggbb
   blur: boolean;
+  blurPx: number;       // 0..24
+  borderRadius: number; // 0..24
 }
 
 export interface FloatingCardAppearance {
@@ -177,6 +183,8 @@ export interface FloatingCardAppearance {
   meaningColor: string; // #rrggbb
   accentColor: string;  // #rrggbb
   blur: boolean;
+  blurPx: number;       // 0..24
+  borderRadius: number; // 0..24
 }
 
 export interface OverlayAppearanceSettings {

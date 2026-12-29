@@ -38,19 +38,32 @@ describe('Overlay appearance color & contrast helpers', () => {
 describe('Overlay appearance normalization and resolution', () => {
   it('clamps out-of-range scales/opacities and falls back missing fields cleanly', () => {
     const normalized = normalizeOverlayAppearance({
-      inlineBar: { scale: 9, bgOpacity: -10, bgColor: 'invalid-color' },
-      inlinePopover: { scale: 0.1, bgOpacity: 5 },
-      floatingCard: { scale: 2, bgOpacity: 200, accentColor: '#0f0' },
+      inlineBar: {
+        scale: 9,
+        glossScale: 0.2,
+        bgOpacity: -10,
+        bgColor: 'invalid-color',
+        blurPx: 40,
+        borderRadius: -4,
+      },
+      inlinePopover: { scale: 0.1, bgOpacity: 5, blur: false },
+      floatingCard: { scale: 2, bgOpacity: 200, accentColor: '#0f0', borderRadius: 99 },
     });
 
     expect(normalized.inlineBar.scale).toBe(1.45);
+    expect(normalized.inlineBar.glossScale).toBe(0.7);
     expect(normalized.inlineBar.bgOpacity).toBe(0);
     expect(normalized.inlineBar.bgColor).toBe(DEFAULT_OVERLAY_APPEARANCE.inlineBar.bgColor);
+    expect(normalized.inlineBar.blurPx).toBe(24);
+    expect(normalized.inlineBar.blur).toBe(true);
+    expect(normalized.inlineBar.borderRadius).toBe(0);
     expect(normalized.inlinePopover.scale).toBe(0.8);
     expect(normalized.inlinePopover.bgOpacity).toBe(15);
+    expect(normalized.inlinePopover.blurPx).toBe(0);
     expect(normalized.floatingCard.scale).toBe(1.35);
     expect(normalized.floatingCard.bgOpacity).toBe(100);
     expect(normalized.floatingCard.accentColor).toBe('#00ff00');
+    expect(normalized.floatingCard.borderRadius).toBe(24);
   });
 
   it('produces borderless shadowed text for 0% transparent inline subtitle bar and clean text on light surface', () => {
@@ -95,12 +108,15 @@ describe('Overlay appearance normalization and resolution', () => {
         meaningColor: '#065f46',
         accentColor: '#059669',
         blur: false,
+        blurPx: 0,
+        borderRadius: 18,
       },
       true,
     );
     expect(customFloating.isLightSurface).toBe(true);
     expect(customFloating.cardStyle.backgroundColor).toBe('rgba(236, 253, 245, 0.85)');
     expect(customFloating.cardStyle.backdropFilter).toBe('none');
+    expect(customFloating.cardStyle.borderRadius).toBe('18px');
     expect(customFloating.accentColor).toBe('#059669');
   });
 

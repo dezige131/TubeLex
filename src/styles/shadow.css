@@ -105,7 +105,7 @@ option {
 }
 
 .tl-ruby-gloss {
-  font-size: max(11px, 0.54em);
+  font-size: calc(max(11px, 0.54em) * var(--tl-gloss-scale, 1));
   line-height: 1.25;
   font-weight: 500;
   letter-spacing: 0.01em;
@@ -113,7 +113,7 @@ option {
 }
 
 .tl-bracket-gloss {
-  font-size: max(11.5px, 0.62em);
+  font-size: calc(max(11.5px, 0.62em) * var(--tl-gloss-scale, 1));
   font-weight: 500;
   margin-left: 0.18em;
   user-select: none;

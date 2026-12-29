@@ -261,7 +261,7 @@ export const InlineSubtitleOverlay: React.FC<InlineSubtitleOverlayProps> = ({
             maxWidth: 'calc(100% - 20px)',
             padding: `${Math.round(10 * popoverVisuals.scale)}px ${Math.round(12 * popoverVisuals.scale)}px`,
           }}
-          className="pointer-events-auto absolute z-50 animate-fade-in rounded-xl border shadow-2xl"
+          className="pointer-events-auto absolute z-50 animate-fade-in border shadow-2xl"
         >
           {/* Top row: lemma, surface, phonetic & quick actions */}
           <div className="flex items-start justify-between gap-2">
@@ -368,7 +368,10 @@ export const InlineSubtitleOverlay: React.FC<InlineSubtitleOverlayProps> = ({
                 style={{ fontSize: `${(12 * popoverVisuals.scale).toFixed(1)}px` }}
                 className="flex items-center gap-1 font-semibold leading-snug"
               >
-                <Sparkles className="w-3 h-3 shrink-0" />
+                <Sparkles
+                  style={{ color: popoverVisuals.accentColor }}
+                  className="w-3 h-3 shrink-0"
+                />
                 <span>{hoveredWord.aiExplanation.meaning}</span>
               </div>
               {hoveredWord.aiExplanation.note && (
@@ -422,7 +425,7 @@ export const InlineSubtitleOverlay: React.FC<InlineSubtitleOverlayProps> = ({
       >
         <div
           style={barVisuals.containerStyle}
-          className={`relative rounded-xl border text-center ${
+          className={`relative border text-center ${
             isRuby ? 'px-4 pt-3 pb-2' : 'px-4 py-2'
           }`}
         >
@@ -484,6 +487,7 @@ export const InlineSubtitleOverlay: React.FC<InlineSubtitleOverlayProps> = ({
             style={
               {
                 '--tl-inline-scale': barVisuals.scale,
+                '--tl-gloss-scale': barVisuals.glossScale,
                 color: barVisuals.textColor,
                 textShadow: barVisuals.captionTextShadow,
               } as React.CSSProperties

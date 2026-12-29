@@ -433,7 +433,7 @@ export default function OptionsApp() {
 
   return (
     <div className={isDark ? 'dark' : ''}>
-      <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0e0e11] dark:text-zinc-100 transition-colors">
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0e0e11] dark:text-zinc-100 transition-colors">
         {/* Top Bar */}
         <header className="sticky top-0 z-20 backdrop-blur-md bg-white/85 dark:bg-[#141418]/85 border-b border-slate-200/80 dark:border-white/[0.08]">
           <div className="w-full px-5 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -483,7 +483,7 @@ export default function OptionsApp() {
         </header>
 
         {/* Main Content Grid */}
-        <div className="w-full px-5 sm:px-6 py-6 flex flex-col md:flex-row gap-6 items-start">
+        <div className="flex-1 w-full px-5 sm:px-6 py-5 flex flex-col md:flex-row gap-6 items-stretch">
           {/* Left Navigation */}
           <aside className="w-full md:w-[208px] shrink-0 space-y-1.5">
             {navItems.map((item) => {
@@ -525,7 +525,7 @@ export default function OptionsApp() {
           </aside>
 
           {/* Right Main Pane */}
-          <main className="w-full md:flex-1 min-w-0 space-y-5">
+          <main className="w-full md:flex-1 min-w-0 flex flex-col space-y-5">
             {/* TAB 1: WORDBOOK */}
             {tab === 'wordbook' && wordbookReviewing && (
               <WordbookReview

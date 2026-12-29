@@ -173,12 +173,15 @@ export const WORDLIST_EXCLUDE_OPTIONS: {
 export const DEFAULT_OVERLAY_APPEARANCE: OverlayAppearanceSettings = {
   inlineBar: {
     scale: 1,
+    glossScale: 1,
     bgColor: '#0b0c10',
     bgOpacity: 80,
     textColor: '#f8fafc',
     glossColor: '#fcd34d',
     aiGlossColor: '#ddd6fe',
     blur: true,
+    blurPx: 12,
+    borderRadius: 12,
   },
   inlinePopover: {
     followTheme: true,
@@ -187,7 +190,10 @@ export const DEFAULT_OVERLAY_APPEARANCE: OverlayAppearanceSettings = {
     bgOpacity: 95,
     textColor: '#f8fafc',
     meaningColor: '#e4e4e7',
+    accentColor: '#8b5cf6',
     blur: true,
+    blurPx: 12,
+    borderRadius: 12,
   },
   floatingCard: {
     followTheme: true,
@@ -198,6 +204,8 @@ export const DEFAULT_OVERLAY_APPEARANCE: OverlayAppearanceSettings = {
     meaningColor: '#e4e4e7',
     accentColor: '#f43f5e',
     blur: true,
+    blurPx: 12,
+    borderRadius: 12,
   },
 };
 
