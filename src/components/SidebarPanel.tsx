@@ -10,6 +10,7 @@ import {
   Layers,
   Moon,
   Move,
+  Palette,
   RefreshCw,
   Search,
   Settings,
@@ -65,7 +66,7 @@ interface SidebarPanelProps {
   onToggleSave: (item: VideoVocabItem, occ?: WordOccurrence) => void;
   onAIExplainAll: () => void;
   onAIExplainSingle: (item: VideoVocabItem) => void;
-  onOpenOptions: () => void;
+  onOpenOptions: (tab?: string) => void;
 }
 
 const NEXT_OVERLAY_MODE: Record<PlayerOverlayMode, PlayerOverlayMode> = {
@@ -254,7 +255,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenOptions}
+              onClick={() => onOpenOptions()}
               title="打开生词本与设置"
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-white/[0.06] transition-colors"
             >
@@ -391,7 +392,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenOptions}
+              onClick={() => onOpenOptions()}
               title="打开生词本与完整设置"
               className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
             >
@@ -486,6 +487,17 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                         <span>隐藏原生字幕</span>
                       </label>
                     </div>
+                  )}
+
+                  {settings.playerOverlayMode !== 'off' && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenOptions('appearance')}
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-500/15 dark:text-violet-300 dark:hover:bg-violet-500/25 transition-colors"
+                    >
+                      <Palette className="w-3 h-3" />
+                      自定义卡片大小 / 颜色 / 透明度
+                    </button>
                   )}
                 </div>
 

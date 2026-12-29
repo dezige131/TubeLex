@@ -1,4 +1,5 @@
 import { browser, type Browser } from 'wxt/browser';
+import { normalizeOverlayAppearance } from './appearance';
 import { buildVideoTimestampUrl } from './video-url';
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from './constants';
 import type {
@@ -118,6 +119,7 @@ export function mergeSettings(raw: Partial<UserSettings> | undefined): UserSetti
       ...DEFAULT_SETTINGS.floatingPosition,
       ...(raw.floatingPosition ?? {}),
     },
+    appearance: normalizeOverlayAppearance(raw.appearance),
     ai: {
       ...DEFAULT_SETTINGS.ai,
       ...(raw.ai ?? {}),
@@ -154,6 +156,19 @@ export async function updateSettings(patch: Partial<UserSettings>): Promise<User
     floatingPosition: patch.floatingPosition
       ? { ...current.floatingPosition, ...patch.floatingPosition }
       : current.floatingPosition,
+    appearance: patch.appearance
+      ? normalizeOverlayAppearance({
+          inlineBar: { ...current.appearance.inlineBar, ...(patch.appearance.inlineBar ?? {}) },
+          inlinePopover: {
+            ...current.appearance.inlinePopover,
+            ...(patch.appearance.inlinePopover ?? {}),
+          },
+          floatingCard: {
+            ...current.appearance.floatingCard,
+            ...(patch.appearance.floatingCard ?? {}),
+          },
+        })
+      : current.appearance,
     ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
   };
   await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });

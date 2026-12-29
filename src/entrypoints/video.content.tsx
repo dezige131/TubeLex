@@ -567,8 +567,8 @@ class TubeLexStore {
     }
   };
 
-  openOptions = () => {
-    browser.runtime.sendMessage({ type: 'TUBELEX_OPEN_OPTIONS' }).catch(() => {});
+  openOptions = (tab?: string) => {
+    browser.runtime.sendMessage({ type: 'TUBELEX_OPEN_OPTIONS', tab }).catch(() => {});
   };
 }
 
