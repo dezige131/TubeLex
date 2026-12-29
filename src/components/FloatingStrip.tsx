@@ -11,6 +11,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { resolveFloatingCardVisuals } from '../lib/appearance';
 import { playPronunciation } from '../lib/audio';
 import { DEFAULT_SETTINGS } from '../lib/constants';
 import type {
@@ -109,6 +110,11 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
   const triggeredIdsRef = useRef<Set<string>>(new Set());
   const lastTickRef = useRef<number>(Date.now());
   const prevTimeMsRef = useRef<number>(0);
+
+  const cardVisuals = useMemo(
+    () => resolveFloatingCardVisuals(settings.appearance.floatingCard, isDark),
+    [settings.appearance.floatingCard, isDark],
+  );
 
   const itemByLemma = useMemo(() => {
     const map = new Map<string, VideoVocabItem>();
@@ -426,17 +432,25 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
             onPointerDown={(e) => {
               if (!isLocked) beginDrag(e, true);
             }}
+            style={
+              dragging
+                ? undefined
+                : {
+                    ...cardVisuals.cardStyle,
+                    color: cardVisuals.secondaryTextColor,
+                  }
+            }
             title={
               isLocked
                 ? '悬浮窗位置已固定（点击锁图标可解锁拖动）'
                 : '按住拖动自定义悬浮窗位置，或点下方锁图标固定位置'
             }
-            className={`self-stretch flex flex-col items-center justify-center gap-1 px-1.5 rounded-xl backdrop-blur-md shadow-lg border transition-all ${
+            className={`self-stretch flex flex-col items-center justify-center gap-1 px-1.5 shadow-lg border transition-all ${
               isLocked
-                ? 'cursor-default opacity-0 group-hover/strip:opacity-95 bg-white/90 text-slate-500 border-slate-200/90 dark:bg-[#141418]/90 dark:text-zinc-400 dark:border-white/15'
+                ? 'cursor-default opacity-0 group-hover/strip:opacity-95'
                 : dragging
-                  ? 'cursor-grabbing bg-rose-500 text-white border-rose-500 scale-105'
-                  : 'cursor-grab bg-white/90 text-slate-500 border-slate-200/90 opacity-75 hover:opacity-100 hover:text-rose-600 hover:border-rose-300 dark:bg-[#141418]/90 dark:text-zinc-400 dark:border-white/15 dark:hover:text-rose-300 dark:hover:border-rose-500/40'
+                  ? 'rounded-xl cursor-grabbing bg-rose-500 text-white border-rose-500 scale-105'
+                  : 'cursor-grab opacity-75 hover:opacity-100'
             }`}
           >
             {!isLocked && <GripVertical className="w-3.5 h-3.5" />}
@@ -490,20 +504,47 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
               ? PREVIEW_SAMPLES.map((sample) => (
                   <div
                     key={sample.lemma}
-                    className="relative overflow-hidden rounded-xl border px-3 py-2 min-w-[175px] max-w-[255px] backdrop-blur-md shadow-xl bg-white/[0.92] border-slate-200/90 text-slate-900 dark:bg-[#111115]/[0.88] dark:border-white/15 dark:text-zinc-50"
+                    style={{
+                      ...cardVisuals.cardStyle,
+                      minWidth: `${Math.round(175 * cardVisuals.scale)}px`,
+                      maxWidth: `${Math.round(255 * cardVisuals.scale)}px`,
+                      padding: `${Math.round(8 * cardVisuals.scale)}px ${Math.round(12 * cardVisuals.scale)}px`,
+                    }}
+                    className="relative overflow-hidden border shadow-xl"
                   >
                     <div className="flex items-baseline gap-1.5">
-                      <span className="text-[14.5px] font-bold tracking-tight text-slate-950 dark:text-white">
+                      <span
+                        style={{
+                          color: cardVisuals.textColor,
+                          fontSize: `${(14.5 * cardVisuals.scale).toFixed(1)}px`,
+                        }}
+                        className="font-bold tracking-tight"
+                      >
                         {sample.lemma}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                      <span
+                        style={{
+                          color: cardVisuals.secondaryTextColor,
+                          fontSize: `${(11 * cardVisuals.scale).toFixed(1)}px`,
+                        }}
+                        className="font-mono"
+                      >
                         /{sample.phonetic}/
                       </span>
                     </div>
-                    <div className="mt-0.5 text-[12.5px] leading-snug text-slate-700 dark:text-zinc-200 truncate">
+                    <div
+                      style={{
+                        color: cardVisuals.meaningColor,
+                        fontSize: `${(12.5 * cardVisuals.scale).toFixed(1)}px`,
+                      }}
+                      className="mt-0.5 leading-snug truncate"
+                    >
                       {sample.meaning}
                     </div>
-                    <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-rose-500 to-violet-500" />
+                    <div
+                      style={{ backgroundColor: cardVisuals.accentColor }}
+                      className="absolute bottom-0 left-0 right-0 h-[2px]"
+                    />
                   </div>
                 ))
               : cards.map((card) => {
@@ -515,16 +556,34 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                   return (
                     <div
                       key={card.key}
-                      className="animate-slide-in-up relative overflow-hidden rounded-xl border px-3 py-2 min-w-[170px] max-w-[265px] backdrop-blur-md shadow-xl transition-all bg-white/[0.92] border-slate-200/90 text-slate-900 dark:bg-[#111115]/[0.88] dark:border-white/15 dark:text-zinc-50"
+                      style={{
+                        ...cardVisuals.cardStyle,
+                        minWidth: `${Math.round(170 * cardVisuals.scale)}px`,
+                        maxWidth: `${Math.round(265 * cardVisuals.scale)}px`,
+                        padding: `${Math.round(8 * cardVisuals.scale)}px ${Math.round(12 * cardVisuals.scale)}px`,
+                      }}
+                      className="animate-slide-in-up relative overflow-hidden border shadow-xl transition-all"
                     >
                       {/* Top line: word + phonetic + audio + quick actions */}
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-baseline gap-1.5 min-w-0">
-                          <span className="text-[14.5px] font-bold tracking-tight shrink-0 max-w-full truncate text-slate-950 dark:text-white">
+                          <span
+                            style={{
+                              color: cardVisuals.textColor,
+                              fontSize: `${(14.5 * cardVisuals.scale).toFixed(1)}px`,
+                            }}
+                            className="font-bold tracking-tight shrink-0 max-w-full truncate"
+                          >
                             {item.lemma}
                           </span>
                           {item.entry.phonetic && (
-                            <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                            <span
+                              style={{
+                                color: cardVisuals.secondaryTextColor,
+                                fontSize: `${(11 * cardVisuals.scale).toFixed(1)}px`,
+                              }}
+                              className="font-mono truncate"
+                            >
                               /{item.entry.phonetic}/
                             </span>
                           )}
@@ -538,7 +597,12 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                               playPronunciation(item.lemma, settings.accent);
                             }}
                             title="播放发音"
-                            className="p-1 rounded-md text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-300 dark:hover:text-rose-300 dark:hover:bg-white/10 transition-colors"
+                            style={{ color: cardVisuals.secondaryTextColor }}
+                            className={`p-1 rounded-md hover:text-rose-500 transition-colors ${
+                              cardVisuals.isLightSurface
+                                ? 'hover:bg-black/[0.07]'
+                                : 'hover:bg-white/10'
+                            }`}
                           >
                             <Volume2 className="w-3.5 h-3.5" />
                           </button>
@@ -549,10 +613,13 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                               onToggleSave(item, card.occ);
                             }}
                             title={isSaved ? '移出生词本' : '收藏到生词本'}
+                            style={isSaved ? undefined : { color: cardVisuals.secondaryTextColor }}
                             className={`p-1 rounded-md transition-colors ${
                               isSaved
                                 ? 'text-amber-500'
-                                : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-amber-400 dark:hover:bg-white/10'
+                                : cardVisuals.isLightSurface
+                                  ? 'hover:text-amber-500 hover:bg-black/[0.07]'
+                                  : 'hover:text-amber-400 hover:bg-white/10'
                             }`}
                           >
                             <Star className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
@@ -564,7 +631,12 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                               onMarkKnown(item.lemma);
                             }}
                             title="已掌握，不再提示"
-                            className="p-1 rounded-md text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-zinc-400 dark:hover:text-emerald-400 dark:hover:bg-white/10 transition-colors"
+                            style={{ color: cardVisuals.secondaryTextColor }}
+                            className={`p-1 rounded-md hover:text-emerald-500 transition-colors ${
+                              cardVisuals.isLightSurface
+                                ? 'hover:bg-black/[0.07]'
+                                : 'hover:bg-white/10'
+                            }`}
                           >
                             <Check className="w-3.5 h-3.5" />
                           </button>
@@ -572,22 +644,37 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                       </div>
 
                       {/* Meaning */}
-                      <div className="mt-0.5 flex items-center gap-1 text-[12.5px] leading-snug text-slate-700 dark:text-zinc-200 line-clamp-2">
+                      <div
+                        style={{
+                          color: cardVisuals.meaningColor,
+                          fontSize: `${(12.5 * cardVisuals.scale).toFixed(1)}px`,
+                        }}
+                        className="mt-0.5 flex items-center gap-1 leading-snug line-clamp-2"
+                      >
                         {item.aiExplanation && (
-                          <Sparkles className="w-3 h-3 text-violet-500 dark:text-violet-300 shrink-0" />
+                          <Sparkles
+                            style={{ color: cardVisuals.accentColor }}
+                            className="w-3 h-3 shrink-0"
+                          />
                         )}
                         <span className="truncate">{primaryMeaning}</span>
                       </div>
 
                       {/* Delicate linger progress bar */}
-                      <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-slate-200/40 dark:bg-white/[0.08]">
+                      <div
+                        style={{ backgroundColor: cardVisuals.progressTrackColor }}
+                        className="absolute bottom-0 left-0 right-0 h-[2px]"
+                      >
                         <div
-                          className={`h-full bg-gradient-to-r from-rose-500 to-violet-500 tl-linger-bar ${
+                          className={`h-full tl-linger-bar ${
                             isHovered || dragging || positioningMode || !isPlaying
                               ? 'tl-linger-paused'
                               : ''
                           }`}
-                          style={{ animationDuration: `${card.durationMs}ms` }}
+                          style={{
+                            animationDuration: `${card.durationMs}ms`,
+                            backgroundColor: cardVisuals.accentColor,
+                          }}
                         />
                       </div>
                     </div>

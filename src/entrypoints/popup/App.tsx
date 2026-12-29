@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Monitor,
   Moon,
+  Palette,
   Settings,
   Sparkles,
   Subtitles,
@@ -276,6 +277,16 @@ export default function PopupApp() {
                     {settings.inlineStyle === 'ruby' ? '词顶注音' : '行内夹注'}
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => openOptionsTab('appearance')}
+                  title="自定义卡片大小、颜色与透明度"
+                  className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-slate-100 hover:bg-violet-50 hover:text-violet-700 text-slate-600 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-violet-500/15 dark:hover:text-violet-300 transition-colors"
+                >
+                  <Palette className="w-3.5 h-3.5" />
+                  <span>外观</span>
+                </button>
               </div>
             </div>
           </div>

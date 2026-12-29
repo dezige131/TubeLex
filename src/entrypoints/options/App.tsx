@@ -19,6 +19,7 @@ import {
   Monitor,
   Moon,
   Move,
+  Palette,
   Plus,
   RotateCcw,
   Search,
@@ -31,6 +32,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { AppearanceCustomizer } from '../../components/AppearanceCustomizer';
 import { ExamTagBadges } from '../../components/Badge';
 import { WordbookReview } from '../../components/WordbookReview';
 import { testAIConnection } from '../../lib/ai';
@@ -72,7 +74,7 @@ import type {
 } from '../../lib/types';
 import { buildVideoTimestampUrl } from '../../lib/video-url';
 
-type OptionsTab = 'wordbook' | 'known' | 'settings' | 'ai' | 'backup';
+type OptionsTab = 'wordbook' | 'known' | 'settings' | 'appearance' | 'ai' | 'backup';
 type WordbookTagFilter = 'all' | 'untagged' | ExamTag;
 type WordbookSort = 'recent' | 'encounters' | 'alpha';
 
@@ -107,7 +109,7 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain;
 export default function OptionsApp() {
   const initialHash = window.location.hash.replace('#', '') as OptionsTab;
   const [tab, setTab] = useState<OptionsTab>(
-    ['wordbook', 'known', 'settings', 'ai', 'backup'].includes(initialHash)
+    ['wordbook', 'known', 'settings', 'appearance', 'ai', 'backup'].includes(initialHash)
       ? initialHash
       : 'wordbook',
   );
@@ -424,16 +426,17 @@ export default function OptionsApp() {
     { id: 'wordbook', label: '收藏生词本', icon: BookMarked, badge: savedWords.length },
     { id: 'known', label: '已掌握熟词', icon: CheckCircle2, badge: knownWords.length },
     { id: 'settings', label: '筛选与显示', icon: Sliders },
+    { id: 'appearance', label: '外观样式', icon: Palette },
     { id: 'ai', label: 'AI 语境精析', icon: Sparkles },
     { id: 'backup', label: '备份与导出', icon: Database },
   ];
 
   return (
     <div className={isDark ? 'dark' : ''}>
-      <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-[#0e0e11] dark:text-zinc-100 transition-colors">
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-[#0e0e11] dark:text-zinc-100 transition-colors">
         {/* Top Bar */}
         <header className="sticky top-0 z-20 backdrop-blur-md bg-white/85 dark:bg-[#141418]/85 border-b border-slate-200/80 dark:border-white/[0.08]">
-          <div className="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between gap-4">
+          <div className="w-full px-5 sm:px-6 h-16 flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-rose-500 to-violet-600 text-white font-black text-[17px] flex items-center justify-center shadow-sm">
                 T
@@ -480,9 +483,9 @@ export default function OptionsApp() {
         </header>
 
         {/* Main Content Grid */}
-        <div className="max-w-6xl mx-auto px-6 py-7 grid grid-cols-1 md:grid-cols-12 gap-7">
+        <div className="flex-1 w-full px-5 sm:px-6 py-5 flex flex-col md:flex-row gap-6 items-stretch">
           {/* Left Navigation */}
-          <aside className="md:col-span-3 space-y-1.5">
+          <aside className="w-full md:w-[208px] shrink-0 space-y-1.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -522,7 +525,7 @@ export default function OptionsApp() {
           </aside>
 
           {/* Right Main Pane */}
-          <main className="md:col-span-9 space-y-5">
+          <main className="w-full md:flex-1 min-w-0 flex flex-col space-y-5">
             {/* TAB 1: WORDBOOK */}
             {tab === 'wordbook' && wordbookReviewing && (
               <WordbookReview
@@ -1251,7 +1254,20 @@ export default function OptionsApp() {
 
                 {/* Playback Floating Strip & Pronunciation */}
                 <section className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 space-y-4">
-                  <h3 className="text-[15px] font-bold">随播显示模式与读音偏好</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-[15px] font-bold">随播显示模式与读音偏好</h3>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('appearance');
+                        window.location.hash = 'appearance';
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-500/15 dark:text-violet-300 dark:hover:bg-violet-500/25 transition-colors"
+                    >
+                      <Palette className="w-3.5 h-3.5" />
+                      自定义大小 / 颜色 / 透明度
+                    </button>
+                  </div>
 
                   <div className="flex items-center justify-between gap-4">
                     <div>
@@ -1646,6 +1662,17 @@ export default function OptionsApp() {
                   )}
                 </section>
               </div>
+            )}
+
+            {/* TAB 3.5: APPEARANCE STUDIO */}
+            {tab === 'appearance' && (
+              <AppearanceCustomizer
+                appearance={settings.appearance}
+                inlineStyle={settings.inlineStyle}
+                playerOverlayMode={settings.playerOverlayMode}
+                isDark={isDark}
+                onPatchSettings={patchSettings}
+              />
             )}
 
             {/* TAB 4: OPTIONAL AI CONFIG */}

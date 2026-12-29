@@ -17,8 +17,14 @@
     "build:dict": "python scripts/build_dict.py"
   },
   "dependencies": {
+    "@radix-ui/react-popover": "^1.5.1",
+    "@radix-ui/react-select": "^2.5.3",
+    "@radix-ui/react-slider": "^1.7.3",
+    "@radix-ui/react-switch": "^1.4.8",
+    "@radix-ui/react-tooltip": "^1.5.3",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
+    "react-colorful": "^5.9.0",
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
