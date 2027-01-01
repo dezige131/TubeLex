@@ -30,6 +30,10 @@ import type {
   WordOccurrence,
 } from '../lib/types';
 import { bilibili, youtube, type VideoSite } from '../lib/video-site';
+import {
+  shouldAutoRecoverOnPassiveCapture,
+  shouldAutoReloadAfterAd,
+} from '../lib/youtube-ad';
 import shadowCss from '../styles/shadow.css?inline';
 
 interface AppState {
@@ -42,6 +46,7 @@ interface AppState {
   timeline: WordOccurrence[];
   currentTimeMs: number;
   isPlaying: boolean;
+  isAdPlaying: boolean;
   controlsVisible: boolean;
   seekGeneration: number;
   settings: UserSettings;
@@ -68,8 +73,12 @@ class TubeLexStore {
   private lastTimeEmit = 0;
   private lastInlineCueId: number | null = null;
   private inlineSyncTimer: number | null = null;
+  private adResumeTimer: number | null = null;
+  private adRaceRetryCount = 0;
   private controlsObserver: MutationObserver | null = null;
   private observedPlayerEl: Element | null = null;
+  private themeObserver: MutationObserver | null = null;
+  private unsubPassiveCapture: (() => void) | null = null;
 
   constructor(private readonly site: VideoSite) {
     this.state = {
@@ -81,6 +90,7 @@ class TubeLexStore {
       timeline: [],
       currentTimeMs: 0,
       isPlaying: false,
+      isAdPlaying: false,
       controlsVisible: false,
       seekGeneration: 0,
       settings: structuredClone(DEFAULT_SETTINGS),
@@ -115,6 +125,7 @@ class TubeLexStore {
   private syncNativeCaptionVisibility() {
     const shouldHide =
       this.state.status === 'ready' &&
+      !this.state.isAdPlaying &&
       this.state.settings.playerOverlayMode === 'inline' &&
       this.state.settings.inlineHideNativeCaptions;
 
@@ -134,6 +145,7 @@ class TubeLexStore {
   private syncInlineClock() {
     const shouldRun =
       this.state.status === 'ready' &&
+      !this.state.isAdPlaying &&
       this.state.settings.playerOverlayMode === 'inline' &&
       this.state.isPlaying &&
       Boolean(this.videoEl);
@@ -149,7 +161,7 @@ class TubeLexStore {
   private tickInlineClock = () => {
     const video = this.videoEl;
     const track = this.state.track;
-    if (!video || !track || video.paused || video.ended) return;
+    if (!video || !track || video.paused || video.ended || this.state.isAdPlaying) return;
 
     const cues = track.displayCues ?? track.cues;
     const nowMs = Math.round(video.currentTime * 1000);
@@ -163,29 +175,92 @@ class TubeLexStore {
     }
   };
 
+  private clearAdResumeTimer() {
+    if (this.adResumeTimer !== null) {
+      window.clearTimeout(this.adResumeTimer);
+      this.adResumeTimer = null;
+    }
+  }
+
+  private isAdCurrentlyPlaying(
+    player: Element | null = this.observedPlayerEl || this.site.player(),
+  ): boolean {
+    return Boolean(player && this.site.isAdPlaying?.(player));
+  }
+
+  private scheduleAdRecoveryReload(expectedVideoId: string, delayMs = 500) {
+    this.clearAdResumeTimer();
+    this.adResumeTimer = window.setTimeout(() => {
+      this.adResumeTimer = null;
+      if (this.state.videoId !== expectedVideoId) return;
+      if (this.isAdCurrentlyPlaying()) return;
+      if (shouldAutoReloadAfterAd(this.state.status)) {
+        void this.loadVideo(expectedVideoId, { preserveRetryCount: true });
+      }
+    }, delayMs);
+  }
+
+  private syncPlayerState = (player: Element | null = this.observedPlayerEl) => {
+    const visible = player ? this.site.isControlsVisible(player) : false;
+    const adPlaying = Boolean(player && this.site.isAdPlaying?.(player));
+    const wasAdPlaying = this.state.isAdPlaying;
+
+    if (adPlaying && !wasAdPlaying) {
+      this.clearAdResumeTimer();
+      this.pausedByHover = false;
+    }
+
+    if (visible !== this.state.controlsVisible || adPlaying !== wasAdPlaying) {
+      const patch: Partial<AppState> = {
+        controlsVisible: visible,
+        isAdPlaying: adPlaying,
+      };
+      if (wasAdPlaying && !adPlaying && this.state.status === 'ready') {
+        this.lastInlineCueId = null;
+        patch.seekGeneration = this.state.seekGeneration + 1;
+      }
+      this.setState(patch);
+    }
+
+    if (wasAdPlaying && !adPlaying) {
+      this.adRaceRetryCount = 0;
+      if (this.state.videoId && shouldAutoReloadAfterAd(this.state.status)) {
+        this.scheduleAdRecoveryReload(this.state.videoId, 500);
+      }
+    } else if (
+      !adPlaying &&
+      this.state.status === 'ad_waiting' &&
+      this.state.videoId &&
+      this.adResumeTimer === null &&
+      this.adRaceRetryCount < 2
+    ) {
+      this.adRaceRetryCount += 1;
+      this.scheduleAdRecoveryReload(this.state.videoId, 500);
+    }
+  };
+
   attachPlayerElement(player: Element | null) {
-    if (this.observedPlayerEl === player) return;
+    if (this.observedPlayerEl === player) {
+      if (player) this.syncPlayerState(player);
+      return;
+    }
     this.controlsObserver?.disconnect();
     this.controlsObserver = null;
     this.observedPlayerEl = player;
 
     if (!player) {
-      if (this.state.controlsVisible) {
-        this.setState({ controlsVisible: false });
+      this.clearAdResumeTimer();
+      if (this.state.controlsVisible || this.state.isAdPlaying) {
+        this.setState({ controlsVisible: false, isAdPlaying: false });
       }
       return;
     }
 
     const target = player.closest('.bpx-player-container') || player;
-    const syncControls = () => {
-      const visible = this.site.isControlsVisible(player);
-      if (visible !== this.state.controlsVisible) {
-        this.setState({ controlsVisible: visible });
-      }
-    };
+    const onPlayerClassChange = () => this.syncPlayerState(player);
 
-    syncControls();
-    this.controlsObserver = new MutationObserver(syncControls);
+    onPlayerClassChange();
+    this.controlsObserver = new MutationObserver(onPlayerClassChange);
     this.controlsObserver.observe(target, {
       attributes: true,
       attributeFilter: ['class'],
@@ -197,10 +272,19 @@ class TubeLexStore {
       window.clearInterval(this.inlineSyncTimer);
       this.inlineSyncTimer = null;
     }
+    this.clearAdResumeTimer();
     this.controlsObserver?.disconnect();
     this.controlsObserver = null;
     this.observedPlayerEl = null;
     document.getElementById(NATIVE_CAPTION_STYLE_ID)?.remove();
+  }
+
+  dispose() {
+    this.cleanup();
+    this.themeObserver?.disconnect();
+    this.themeObserver = null;
+    this.unsubPassiveCapture?.();
+    this.unsubPassiveCapture = null;
   }
 
   async init() {
@@ -219,16 +303,29 @@ class TubeLexStore {
     });
 
     // Listen for theme attribute changes on <html>
-    const themeObserver = new MutationObserver(() => {
+    this.themeObserver = new MutationObserver(() => {
       const nextDark = resolvePageDarkTheme(this.state.settings.theme);
       if (nextDark !== this.state.isDark) {
         this.setState({ isDark: nextDark });
       }
     });
-    themeObserver.observe(document.documentElement, {
+    this.themeObserver.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['dark', 'data-theme', 'data-prefers-color-scheme'],
     });
+
+    // Auto-recover immediately if the page bridge passively intercepts English timedtext for the active video
+    this.unsubPassiveCapture =
+      this.site.onPassiveSubtitlesCaptured?.((capturedVideoId) => {
+        if (
+          capturedVideoId &&
+          capturedVideoId === this.state.videoId &&
+          shouldAutoRecoverOnPassiveCapture(this.state.status)
+        ) {
+          this.clearAdResumeTimer();
+          void this.loadVideo(capturedVideoId);
+        }
+      }) ?? null;
 
     // Sync cross-tab storage updates (e.g. from Options/Popup)
     onStorageChanges({
@@ -270,7 +367,7 @@ class TubeLexStore {
       video.addEventListener('play', this.handlePlayState);
       video.addEventListener('pause', this.handlePlayState);
       this.setState({
-        currentTimeMs: Math.round(video.currentTime * 1000),
+        ...(this.state.isAdPlaying ? {} : { currentTimeMs: Math.round(video.currentTime * 1000) }),
         isPlaying: !video.paused && !video.ended,
       });
     }
@@ -278,7 +375,7 @@ class TubeLexStore {
 
   private handleTimeUpdate = () => {
     const video = this.videoEl;
-    if (!video) return;
+    if (!video || this.state.isAdPlaying) return;
     const now = performance.now();
     if (now - this.lastTimeEmit < 160) return;
     this.lastTimeEmit = now;
@@ -290,7 +387,7 @@ class TubeLexStore {
 
   private handleSeeked = () => {
     const video = this.videoEl;
-    if (!video) return;
+    if (!video || this.state.isAdPlaying) return;
     this.lastInlineCueId = null;
     this.setState({
       currentTimeMs: Math.round(video.currentTime * 1000),
@@ -307,6 +404,7 @@ class TubeLexStore {
   };
 
   seekTo = (startMs: number) => {
+    if (this.state.isAdPlaying) return;
     const video = this.videoEl || this.site.video();
     if (!video) return;
     this.pausedByHover = false;
@@ -315,7 +413,7 @@ class TubeLexStore {
   };
 
   handleHoverPauseChange = (hovering: boolean) => {
-    if (!this.state.settings.autoPauseOnHover) return;
+    if (!this.state.settings.autoPauseOnHover || this.state.isAdPlaying) return;
     const video = this.videoEl || this.site.video();
     if (!video) return;
 
@@ -330,8 +428,12 @@ class TubeLexStore {
     }
   };
 
-  async loadVideo(videoId: string | null) {
+  async loadVideo(videoId: string | null, opts?: { preserveRetryCount?: boolean }) {
     const token = ++this.activeLoadToken;
+    this.clearAdResumeTimer();
+    if (!opts?.preserveRetryCount) {
+      this.adRaceRetryCount = 0;
+    }
     this.pausedByHover = false;
     this.lastInlineCueId = null;
 
@@ -362,6 +464,21 @@ class TubeLexStore {
       if (token !== this.activeLoadToken) return;
       this.dictEngine = dict;
 
+      if (outcome.status === 'ad_waiting') {
+        this.setState({
+          status: 'ad_waiting',
+          track: null,
+          items: [],
+          timeline: [],
+          aiMap: {},
+        });
+        if (!this.isAdCurrentlyPlaying() && this.adRaceRetryCount < 2) {
+          this.adRaceRetryCount += 1;
+          this.scheduleAdRecoveryReload(videoId, 500);
+        }
+        return;
+      }
+
       if (outcome.status === 'no_english') {
         this.setState({
           status: 'no_english',
@@ -374,6 +491,16 @@ class TubeLexStore {
       }
 
       if (outcome.status === 'error') {
+        if (this.isAdCurrentlyPlaying()) {
+          this.setState({
+            status: 'ad_waiting',
+            track: null,
+            items: [],
+            timeline: [],
+            aiMap: {},
+          });
+          return;
+        }
         this.setState({
           status: 'error',
           errorMessage: outcome.message,
@@ -586,6 +713,7 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
   return (
     <SidebarPanel
       status={s.status}
+      isAdPlaying={s.isAdPlaying}
       errorMessage={s.errorMessage}
       track={s.track}
       items={s.items}
@@ -613,6 +741,7 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
 
 const PlayerOverlayApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
   const s = useTubeLexStore(store);
+  if (s.isAdPlaying) return null;
   if (s.status !== 'ready' && !s.positioningMode) return null;
 
   if (!s.positioningMode && s.settings.playerOverlayMode === 'inline') {
@@ -767,7 +896,10 @@ export default defineContentScript({
     ctx.addEventListener(window, 'wxt:locationchange', syncRoute);
     // Players and sidebars can appear late or be replaced without a URL change.
     ctx.setInterval(syncRoute, 900);
-    ctx.onInvalidated(unmountAll);
+    ctx.onInvalidated(() => {
+      unmountAll();
+      store.dispose();
+    });
     syncRoute();
   },
 });

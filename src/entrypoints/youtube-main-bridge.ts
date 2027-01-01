@@ -8,6 +8,13 @@
  *    to capture the authenticated timedtext payload and immediately restore previous CC state.
  */
 
+import {
+  isYouTubeAdPlaying,
+  YT_REQUEST_SUBTITLES_EVENT,
+  YT_SUBTITLES_CAPTURED_EVENT,
+  YT_SUBTITLES_RESPONSE_EVENT,
+} from '../lib/youtube-ad';
+
 interface CaptionTrackMeta {
   baseUrl: string;
   languageCode: string;
@@ -44,9 +51,6 @@ export default defineUnlistedScript(() => {
   if (window.__TUBELEX_BRIDGE_LOADED__) return;
   window.__TUBELEX_BRIDGE_LOADED__ = true;
 
-  const REQUEST_EVENT = 'TUBELEX_REQUEST_SUBTITLES';
-  const RESPONSE_EVENT = 'TUBELEX_SUBTITLES_RESPONSE';
-
   // Map key: `${videoId}:${lang}:${kind}` -> captured payload
   const capturedCache = new Map<string, CapturedTrackPayload>();
   const waiters = new Map<string, Array<(payload: CapturedTrackPayload) => void>>();
@@ -82,11 +86,18 @@ export default defineUnlistedScript(() => {
     const key = `${info.videoId}:${info.lang}:${info.kind}`;
     capturedCache.set(key, payload);
 
-    // Notify any waiter waiting on this videoId
-    const videoWaiters = waiters.get(info.videoId);
-    if (videoWaiters && info.lang.startsWith('en')) {
-      waiters.delete(info.videoId);
-      videoWaiters.forEach((resolve) => resolve(payload));
+    // Notify any waiter waiting on this videoId, and inform content script for passive auto-recovery
+    if (info.lang.startsWith('en')) {
+      const videoWaiters = waiters.get(info.videoId);
+      if (videoWaiters) {
+        waiters.delete(info.videoId);
+        videoWaiters.forEach((resolve) => resolve(payload));
+      }
+      window.dispatchEvent(
+        new CustomEvent(YT_SUBTITLES_CAPTURED_EVENT, {
+          detail: { videoId: info.videoId, lang: info.lang, kind: info.kind },
+        }),
+      );
     }
   }
 
@@ -178,6 +189,10 @@ export default defineUnlistedScript(() => {
       if (window.ytInitialPlayerResponse?.videoDetails?.videoId === targetVideoId) {
         return window.ytInitialPlayerResponse;
       }
+      // During an ad, don't burn the entire 6s budget before trying the HTML fallback / deferring.
+      if (isYouTubeAdPlaying(player) && Date.now() - start >= 2500) {
+        break;
+      }
       await new Promise((r) => setTimeout(r, 250));
     }
 
@@ -249,13 +264,30 @@ export default defineUnlistedScript(() => {
     targetTrack: CaptionTrackMeta,
   ): Promise<CapturedTrackPayload | null> {
     const player = getPlayerElement();
-    if (!player?.setOption || !player?.getOption) return null;
+    if (!player?.setOption || !player?.getOption || isYouTubeAdPlaying(player)) return null;
 
     const captionContainer = player.querySelector('.ytp-caption-window-container') as HTMLElement | null;
     const prevVisibility = captionContainer?.style.visibility ?? '';
 
     try {
       player.loadModule?.('captions');
+      let trackList: any[] = player.getOption('captions', 'tracklist') || [];
+      if (trackList.length === 0) {
+        // Right after an ad ends, YouTube may take a brief moment to expose main-video caption tracks.
+        for (let i = 0; i < 6; i++) {
+          await new Promise((r) => setTimeout(r, 200));
+          if (isYouTubeAdPlaying(player)) return null;
+          const passiveHit = findCachedEnglishPayload(videoId);
+          if (passiveHit) return passiveHit;
+          player.loadModule?.('captions');
+          trackList = player.getOption('captions', 'tracklist') || [];
+          if (trackList.length > 0) break;
+        }
+      }
+      if (isYouTubeAdPlaying(player)) return null;
+      const passiveHit = findCachedEnglishPayload(videoId);
+      if (passiveHit) return passiveHit;
+
       const prevTrack = player.getOption('captions', 'track');
       const wasOff = !prevTrack || !prevTrack.languageCode;
 
@@ -283,7 +315,6 @@ export default defineUnlistedScript(() => {
         waiters.set(videoId, existing);
       });
 
-      const trackList: any[] = player.getOption('captions', 'tracklist') || [];
       const matchingTrack =
         trackList.find(
           (t) =>
@@ -299,11 +330,13 @@ export default defineUnlistedScript(() => {
       player.setOption('captions', 'track', matchingTrack);
       const captured = await waitPromise;
 
-      // Restore previous CC state if it was originally off
-      if (wasOff) {
-        player.setOption('captions', 'track', {});
-      } else if (prevTrack?.languageCode && prevTrack.languageCode !== matchingTrack.languageCode) {
-        player.setOption('captions', 'track', prevTrack);
+      // Restore previous CC state if it was originally off (skip touching player if an ad took over)
+      if (!isYouTubeAdPlaying(player)) {
+        if (wasOff) {
+          player.setOption('captions', 'track', {});
+        } else if (prevTrack?.languageCode && prevTrack.languageCode !== matchingTrack.languageCode) {
+          player.setOption('captions', 'track', prevTrack);
+        }
       }
 
       return captured;
@@ -316,6 +349,19 @@ export default defineUnlistedScript(() => {
     }
   }
 
+  async function tryDirectXmlFetch(track: CaptionTrackMeta): Promise<string | null> {
+    try {
+      const resp = await origFetch(track.baseUrl, { credentials: 'include' });
+      const text = await resp.text();
+      if (resp.ok && text && text.includes('<text')) {
+        return text;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
   async function extractSubtitlesForVideo(videoId: string) {
     const playerResponse = await waitForPlayerResponse(videoId);
     const videoTitle: string =
@@ -323,6 +369,28 @@ export default defineUnlistedScript(() => {
       getPlayerElement()?.getVideoData?.()?.title ||
       document.title.replace(/\s*-\s*YouTube$/, '') ||
       'YouTube Video';
+
+    if (!playerResponse) {
+      const cached = findCachedEnglishPayload(videoId);
+      if (cached) {
+        return {
+          ok: true,
+          videoId,
+          videoTitle,
+          languageCode: cached.lang,
+          trackName: cached.kind === 'asr' ? 'English (auto-generated)' : 'English',
+          isAutoGenerated: cached.kind === 'asr',
+          format: cached.format,
+          body: cached.body,
+        };
+      }
+      return {
+        ok: false,
+        reason: isYouTubeAdPlaying(getPlayerElement()) ? 'AD_PLAYING' : 'FETCH_FAILED',
+        videoId,
+        videoTitle,
+      };
+    }
 
     const tracks: CaptionTrackMeta[] =
       playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? [];
@@ -392,7 +460,33 @@ export default defineUnlistedScript(() => {
         }
       }
     } catch {
-      // fall through to Layer 3
+      // fall through to Layer 3 / ad check
+    }
+
+    // While a video ad is occupying #movie_player, try direct XML first; if blocked,
+    // defer player-triggered capture until the ad finishes instead of failing immediately.
+    if (isYouTubeAdPlaying(getPlayerElement())) {
+      const xmlBody = await tryDirectXmlFetch(bestTrack);
+      if (xmlBody) {
+        return {
+          ok: true,
+          videoId,
+          videoTitle,
+          languageCode: bestTrack.languageCode,
+          trackName,
+          isAutoGenerated,
+          format: 'xml' as const,
+          body: xmlBody,
+        };
+      }
+      if (isYouTubeAdPlaying(getPlayerElement())) {
+        return {
+          ok: false,
+          reason: 'AD_PLAYING',
+          videoId,
+          videoTitle,
+        };
+      }
     }
 
     // Layer 3: silent player caption trigger (captures POToken-signed player request)
@@ -411,41 +505,36 @@ export default defineUnlistedScript(() => {
     }
 
     // Layer 4: fallback plain XML fetch
-    try {
-      const resp = await origFetch(bestTrack.baseUrl, { credentials: 'include' });
-      const text = await resp.text();
-      if (resp.ok && text && text.includes('<text')) {
-        return {
-          ok: true,
-          videoId,
-          videoTitle,
-          languageCode: bestTrack.languageCode,
-          trackName,
-          isAutoGenerated,
-          format: 'xml' as const,
-          body: text,
-        };
-      }
-    } catch {
-      // ignore
+    const xmlBody = await tryDirectXmlFetch(bestTrack);
+    if (xmlBody) {
+      return {
+        ok: true,
+        videoId,
+        videoTitle,
+        languageCode: bestTrack.languageCode,
+        trackName,
+        isAutoGenerated,
+        format: 'xml' as const,
+        body: xmlBody,
+      };
     }
 
     return {
       ok: false,
-      reason: 'FETCH_FAILED',
+      reason: isYouTubeAdPlaying(getPlayerElement()) ? 'AD_PLAYING' : 'FETCH_FAILED',
       videoId,
       videoTitle,
     };
   }
 
-  window.addEventListener(REQUEST_EVENT, async (event: Event) => {
+  window.addEventListener(YT_REQUEST_SUBTITLES_EVENT, async (event: Event) => {
     const custom = event as CustomEvent<{ requestId: string; videoId: string }>;
     const { requestId, videoId } = custom.detail || {};
     if (!requestId || !videoId) return;
 
     const result = await extractSubtitlesForVideo(videoId);
     window.dispatchEvent(
-      new CustomEvent(RESPONSE_EVENT, {
+      new CustomEvent(YT_SUBTITLES_RESPONSE_EVENT, {
         detail: { requestId, ...result },
       }),
     );

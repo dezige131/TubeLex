@@ -5,9 +5,11 @@ import {
   type YouTubeJson3Payload,
 } from './subtitle-parser';
 import type { SubtitleFetchOutcome } from './types';
-
-const REQUEST_EVENT = 'TUBELEX_REQUEST_SUBTITLES';
-const RESPONSE_EVENT = 'TUBELEX_SUBTITLES_RESPONSE';
+import {
+  YT_REQUEST_SUBTITLES_EVENT,
+  YT_SUBTITLES_CAPTURED_EVENT,
+  YT_SUBTITLES_RESPONSE_EVENT,
+} from './youtube-ad';
 
 let bridgeInjectedPromise: Promise<void> | null = null;
 
@@ -41,7 +43,7 @@ export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFe
 
   const raw = await new Promise<any>((resolve) => {
     const timeout = window.setTimeout(() => {
-      window.removeEventListener(RESPONSE_EVENT, onResponse);
+      window.removeEventListener(YT_SUBTITLES_RESPONSE_EVENT, onResponse);
       resolve({ ok: false, reason: 'TIMEOUT' });
     }, 12000);
 
@@ -49,19 +51,26 @@ export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFe
       const detail = (ev as CustomEvent).detail;
       if (!detail || detail.requestId !== requestId) return;
       window.clearTimeout(timeout);
-      window.removeEventListener(RESPONSE_EVENT, onResponse);
+      window.removeEventListener(YT_SUBTITLES_RESPONSE_EVENT, onResponse);
       resolve(detail);
     };
 
-    window.addEventListener(RESPONSE_EVENT, onResponse);
+    window.addEventListener(YT_SUBTITLES_RESPONSE_EVENT, onResponse);
     window.dispatchEvent(
-      new CustomEvent(REQUEST_EVENT, {
+      new CustomEvent(YT_REQUEST_SUBTITLES_EVENT, {
         detail: { requestId, videoId },
       }),
     );
   });
 
   if (!raw?.ok) {
+    if (raw?.reason === 'AD_PLAYING') {
+      return {
+        status: 'ad_waiting',
+        videoId,
+        videoTitle: raw.videoTitle || document.title,
+      };
+    }
     if (raw?.reason === 'NO_ENGLISH_CAPTIONS') {
       return {
         status: 'no_english',
@@ -105,6 +114,19 @@ export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFe
       cues: parsed.cues,
       displayCues: parsed.displayCues,
     },
+  };
+}
+
+export function onYouTubeSubtitlesCaptured(cb: (videoId: string) => void): () => void {
+  const onCaptured = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ videoId?: string }>).detail;
+    if (detail?.videoId) {
+      cb(detail.videoId);
+    }
+  };
+  window.addEventListener(YT_SUBTITLES_CAPTURED_EVENT, onCaptured);
+  return () => {
+    window.removeEventListener(YT_SUBTITLES_CAPTURED_EVENT, onCaptured);
   };
 }
 

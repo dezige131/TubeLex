@@ -77,6 +77,7 @@ export interface SubtitleTrackResult {
 
 export type SubtitleFetchOutcome =
   | { status: 'ok'; track: SubtitleTrackResult }
+  | { status: 'ad_waiting'; videoId: string; videoTitle?: string }
   | { status: 'no_english'; videoId: string; videoTitle: string }
   | { status: 'error'; message: string };
 
