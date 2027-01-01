@@ -34,6 +34,9 @@ export interface CompactDictPayload {
   };
   words: Record<string, CompactDictTuple>;
   lemmas: Record<string, string>;
+  cet6Only?: string[];
+  aliases?: Record<string, string>;
+  proper?: Record<string, string>;
 }
 
 export interface DictEntry {
@@ -69,7 +72,14 @@ export interface SubtitleTrackResult {
   cues: CaptionCue[];
 }
 
-export interface WordOccurrence {
+export interface SentenceLocation {
+  /** UTF-16 offsets into the displayed sentence. Non-contiguous for "turn it off". */
+  spans?: [number, number][];
+  cueStartMs?: number;
+  cueEndMs?: number;
+}
+
+export interface WordOccurrence extends SentenceLocation {
   id: string;           // `${lemma}@${startMs}`
   lemma: string;
   surface: string;      // exact form in subtitle, e.g. "ubiquitously" or "mitigated"
@@ -80,6 +90,7 @@ export interface WordOccurrence {
 }
 
 export interface VideoVocabItem {
+  filterReason?: string;
   lemma: string;
   entry: DictEntry;
   occurrences: WordOccurrence[];
@@ -96,7 +107,8 @@ export interface AIWordExplanation {
   updatedAt: number;
 }
 
-export interface WordContextSource {
+export interface WordContextSource extends SentenceLocation {
+  surface?: string;
   videoId: string;
   videoTitle: string;
   sentence: string;
@@ -105,7 +117,8 @@ export interface WordContextSource {
   addedAt: number;
 }
 
-export interface SavedWordRecord {
+export interface SavedWordRecord extends SentenceLocation {
+  surface?: string;
   lemma: string;
   phonetic: string;
   translation: string;
@@ -138,6 +151,10 @@ export interface FloatingPosition {
 }
 
 export interface UserSettings {
+  cet6Only: boolean;
+  leadMs: number;
+  dailyNewLimit: number;
+  cooldownSec: number;
   theme: ThemePreference;
   filterMode: FilterMode;
   levelPreset: LevelPreset;
@@ -149,18 +166,23 @@ export interface UserSettings {
   sortMode: SortMode;
   sidebarCollapsed: boolean;
   floatingEnabled: boolean;
-  floatingLingerMs: number;       // default 4000
-  floatingMaxCards: number;       // default 3
+  floatingMode: 'compact' | 'word';
+  floatingScale: number;          // percent, 100 = original size
+  floatingTransparency: number;   // background only, 0 = opaque, 100 = transparent
+  floatingLingerMs: number;       // default 3000
+  floatingMaxCards: number;       // default 2
   autoPauseOnHover: boolean; // default true
+  hoverPauseDelayMs: number; // 0 = pause immediately
   floatingPosition: FloatingPosition;
   floatingPositionLocked: boolean;
   ai: AIConfig;
 }
 
 export interface BackupPayload {
-  schemaVersion: 1;
+  schemaVersion: 2;
+  learning: import('./learning').LearningData;
   exportedAt: string;
-  settings: UserSettings;
+  settings: Omit<UserSettings, 'ai'> & { ai: Omit<AIConfig, 'apiKey'> & { apiKey?: string } };
   knownWords: string[];
   savedWords: SavedWordRecord[];
 }

@@ -70,7 +70,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
     setRevealed(false);
     const wasLast = index >= items.length - 1;
     onMarkKnown(current.lemma);
-    if (wasLast && items.length <= 1) {
+    if (wasLast) {
       setCompleted(true);
     }
   };
@@ -122,6 +122,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
     current.sampleSentence,
     current.sampleSurface,
     current.lemma,
+    current.occurrences[0]?.spans,
   );
   const progressPct = Math.round(((index + 1) / items.length) * 100);
 

@@ -25,9 +25,9 @@ export const TAG_LABELS: Record<ExamTag, string> = {
 };
 
 export const EXAM_WORDLIST_OPTIONS: { tag: ExamTag; label: string; desc: string }[] = [
-  { tag: 'cet4', label: 'CET-4 四级', desc: '大学英语四级核心词' },
-  { tag: 'cet6', label: 'CET-6 六级', desc: '大学英语六级进阶词' },
-  { tag: 'ky', label: '考研', desc: '硕士研究生入学考试大纲词' },
+  { tag: 'cet4', label: 'CET-4 四级', desc: '2016 大纲四级主词及派生词' },
+  { tag: 'cet6', label: 'CET-6 六级', desc: '2016 大纲累计或六级增量' },
+  { tag: 'ky', label: '考研', desc: '考研备考参考词表' },
   { tag: 'ielts', label: 'IELTS 雅思', desc: '雅思高频学术/场景词' },
   { tag: 'toefl', label: 'TOEFL 托福', desc: '托福听力与阅读核心词' },
   { tag: 'gre', label: 'GRE', desc: '高阶学术与GRE词库' },
@@ -164,6 +164,8 @@ export const WORDLIST_EXCLUDE_OPTIONS: {
   },
 ];
 
+export const FLOATING_SCALE = { min: 75, max: 150, step: 5 } as const;
+
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'auto',
   filterMode: 'level',
@@ -176,9 +178,17 @@ export const DEFAULT_SETTINGS: UserSettings = {
   sortMode: 'order',
   sidebarCollapsed: false,
   floatingEnabled: true,
-  floatingLingerMs: 4200,
-  floatingMaxCards: 3,
+  floatingMode: 'compact',
+  floatingScale: 100,
+  floatingTransparency: 22,
+  floatingLingerMs: 3000,
+  floatingMaxCards: 2,
+  leadMs: 400,
+  cooldownSec: 30,
+  dailyNewLimit: 10,
+  cet6Only: false,
   autoPauseOnHover: true,
+  hoverPauseDelayMs: 400,
   floatingPosition: {
     xPct: 50,
     yPct: 14,

@@ -1,41 +1,21 @@
 #!/usr/bin/env python3
-"""
-Builds a compact offline English-Chinese dictionary + lemmatization map
-from open-source ECDICT (https://github.com/skywind3000/ECDICT, MIT License).
-
-Output: src/public/data/ecdict.compact.json.gz
-Format:
-{
-  "version": 1,
-  "stats": { "wordCount": N, "lemmaCount": M },
-  "words": {
-    "<word>": [phonetic, shortTrans, tagMask, freqRank, collins]
-  },
-  "lemmas": {
-    "<inflected>": "<baseWord>"
-  }
-}
-"""
-
+"""Compile TubeLex offline dictionary and study inventories with Python 3.10+."""
 from __future__ import annotations
 
 import csv
 import gzip
+import io
 import json
-import os
 import re
-import sys
-import urllib.request
-from collections import Counter
-from pathlib import Path
+from collections import Counter, defaultdict
 
-ROOT = Path(__file__).resolve().parent.parent
-CACHE_DIR = ROOT / "scripts" / ".cache"
-OUT_FILE = ROOT / "src" / "public" / "data" / "ecdict.compact.json.gz"
+from cet import TABLE
+from lexical_rules import ALIASES, COMMON, DEFINITIONS, EXTRA, FORCED, INDEPENDENT, SEPARATE
+from lexical_sources import DATA, ROOT, source
 
-ECDICT_CSV_URL = "https://raw.githubusercontent.com/skywind3000/ECDICT/master/ecdict.csv"
-LEMMA_TXT_URL = "https://raw.githubusercontent.com/skywind3000/ECDICT/master/lemma.en.txt"
-
+VERSION = "2026.12.18"
+BOOKS = ("cet4", "cet6", "ky", "ielts", "toefl", "gre")
+OUT_FILE = DATA / "ecdict.compact.json.gz"
 TAG_BITS = {
     "zk": 1 << 0,      # 中考
     "gk": 1 << 1,      # 高考
@@ -47,43 +27,6 @@ TAG_BITS = {
     "gre": 1 << 7,     # GRE
     "oxford": 1 << 8,  # Oxford 3000
 }
-
-WORD_RE = re.compile(r"^[a-z]{2,24}$")
-
-# Very common contractions/interjections/abbreviations we never want flagged
-NOISE_WORDS = {
-    "uh", "um", "hmm", "hm", "ah", "oh", "eh", "er", "erm", "yeah", "yep",
-    "nope", "nah", "ok", "okay", "hey", "hi", "yo", "wow", "whoa", "yay",
-    "ouch", "oops", "aha", "haha", "hahaha", "lol", "omg", "wtf", "idk",
-    "gonna", "wanna", "gotta", "kinda", "sorta", "dunno", "lemme", "gimme",
-    "ain", "aren", "couldn", "didn", "doesn", "hadn", "hasn", "haven",
-    "isn", "mightn", "mustn", "needn", "shan", "shouldn", "wasn", "weren",
-    "won", "wouldn", "ll", "ve", "re", "em", "ya", "mr", "mrs", "ms", "dr",
-    "st", "vs", "etc", "eg", "ie", "al", "et", "tv", "id", "pc", "ai",
-}
-
-
-def download_if_needed(url: str, dest: Path) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and dest.stat().st_size > 100_000:
-        print(f"[cache hit] {dest.name} ({dest.stat().st_size / 1024 / 1024:.2f} MB)")
-        return dest
-    print(f"[downloading] {url} -> {dest}")
-    req = urllib.request.Request(url, headers={"User-Agent": "TubeLex-DictBuilder/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as f:
-        total = int(resp.headers.get("Content-Length", "0") or 0)
-        read = 0
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            f.write(chunk)
-            read += len(chunk)
-            if total:
-                pct = read * 100 / total
-                print(f"\r  {read / 1024 / 1024:.1f} / {total / 1024 / 1024:.1f} MB ({pct:.0f}%)", end="", flush=True)
-        print()
-    return dest
 
 
 def clean_translation(raw: str) -> str:
@@ -141,159 +84,215 @@ def compute_freq_rank(bnc: int, frq: int) -> int:
     return 0
 
 
-def main() -> None:
-    csv_path = download_if_needed(ECDICT_CSV_URL, CACHE_DIR / "ecdict.csv")
-    lemma_path = download_if_needed(LEMMA_TXT_URL, CACHE_DIR / "lemma.en.txt")
+WORD = re.compile(r"[a-z]+(?:[-'][a-z]+)*")
+SHAPE = re.compile(r"[a-z]{2,24}")
+CET = TAG_BITS["cet4"] | TAG_BITS["cet6"]
 
-    words: dict[str, list] = {}
-    exchange_map: dict[str, str] = {}
-    tag_counter: Counter[str] = Counter()
 
-    print("[parsing] ecdict.csv ...")
-    with open(csv_path, "r", encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            raw_word = (row.get("word") or "").strip()
-            if not raw_word or not WORD_RE.match(raw_word):
+def load_cet():
+    bands = defaultdict(int)
+    aliases = {}
+    primary = set()
+    with TABLE.open(encoding="utf8", newline="") as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    if len(rows) != 5377:
+        raise ValueError("Incomplete CET extract; run python scripts/cet.py")
+    for row in rows:
+        mask = CET if row["band"] == "4" else TAG_BITS["cet6"]
+        for spellings in [row["head-spellings"]] + row["derived"].split(";"):
+            if not spellings:
                 continue
-            if raw_word in NOISE_WORDS:
-                continue
+            word, *others = spellings.lower().split("|")
+            for spelling in [word] + others:
+                bands[spelling] |= mask
+            if spellings == row["head-spellings"]:
+                primary.add(word)
+            if word not in SEPARATE:
+                for variant in others:
+                    if word != variant:
+                        aliases[variant] = word
+    for variant, target in ALIASES.items():
+        if variant != target:
+            aliases.pop(target, None)
+            aliases[variant] = target
+    return bands, aliases, primary
 
-            translation = clean_translation(row.get("translation") or "")
-            if not translation:
-                continue
 
-            # Skip pure cross-reference stubs like "xxx的过去式" for lemma candidates,
-            # though we still extract exchange links below!
-            exchange = (row.get("exchange") or "").strip()
-            if exchange:
-                # Format examples:
-                # 0:go/1:p  -> raw_word is inflection of 'go'
-                # p:went/d:gone/i:going/3:goes -> children of raw_word
-                base_lemma = None
-                for seg in exchange.split("/"):
-                    if ":" not in seg:
+def supplement():
+    additions = defaultdict(int)
+    for tag, data in EXTRA.items():
+        for word in data.split():
+            additions[word] |= TAG_BITS[tag]
+    for tag in ("ky", "toefl"):
+        # Use headwords only. Require two source entries for TOEFL to reduce noise.
+        words = Counter(line.partition("\t")[0].strip().lower()
+                        for line in source(tag + ".txt").read_text(encoding="utf8").splitlines())
+        for word, count in words.items():
+            if WORD.fullmatch(word) and (tag == "ky" or count >= 2):
+                additions[word] |= TAG_BITS[tag]
+    return additions
+
+
+def parse_lexicon(bands, primary, additions):
+    words = {}
+    labels = defaultdict(int)
+    proper = {}
+    forward = defaultdict(set)
+    reverse = {}
+    plurals = set()
+    encountered = Counter()
+    with source("ecdict.csv").open(encoding="utf8", newline="") as handle:
+        for row in csv.DictReader(handle):
+            original = row["word"].strip()
+            w = original.lower()
+            raw = sum(TAG_BITS.get(tag, 0) for tag in set(row["tag"].lower().split()))
+            if raw:
+                labels[w] |= raw
+            if len(w) < 2 and w not in bands:
+                continue
+            if not WORD.fullmatch(w) and w not in bands and not raw:
+                continue
+            if w == original and SHAPE.fullmatch(w):
+                for pair in row["exchange"].split("/"):
+                    kind, _, value = pair.partition(":")
+                    if w == value or not SHAPE.fullmatch(value):
                         continue
-                    k, v = seg.split(":", 1)
-                    v = v.strip().lower()
-                    if not WORD_RE.match(v):
-                        continue
-                    if k == "0" and v != raw_word:
-                        base_lemma = v
-                    elif k in ("p", "d", "i", "3", "r", "t", "s") and v != raw_word:
-                        exchange_map.setdefault(v, raw_word)
-                if base_lemma:
-                    exchange_map[raw_word] = base_lemma
-
-            tags_raw = (row.get("tag") or "").lower().split()
-            tag_mask = 0
-            for t in tags_raw:
-                if t in TAG_BITS:
-                    tag_mask |= TAG_BITS[t]
-                    tag_counter[t] += 1
-
-            oxford = parse_int(row.get("oxford") or "0")
-            if oxford == 1:
-                tag_mask |= TAG_BITS["oxford"]
-                tag_counter["oxford"] += 1
-
-            collins = parse_int(row.get("collins") or "0")
-            bnc = parse_int(row.get("bnc") or "0")
-            frq = parse_int(row.get("frq") or "0")
-            freq_rank = compute_freq_rank(bnc, frq)
-
-            # Decide whether to include in compact dictionary:
-            # Keep exam words, oxford/collins words, and top 35,000 corpus words
-            keep = (
-                tag_mask != 0
-                or collins >= 1
-                or (0 < bnc <= 35000)
-                or (0 < frq <= 35000)
-            )
-            if not keep:
+                    if kind == "0":
+                        reverse[w] = value
+                    elif kind in {"p", "d", "i", "3", "r", "t", "s"}:
+                        forward[value].add(w)
+                        if kind == "s":
+                            plurals.add((w, value))
+            bnc, frq = parse_int(row["bnc"]), parse_int(row["frq"])
+            rank = compute_freq_rank(bnc, frq)
+            collins = parse_int(row["collins"])
+            if original != w and not (raw or w in bands or w in additions or w in DEFINITIONS):
                 continue
-
-            # Exclude pure inflection-only entries if they have no tags and translation
-            # just says "xxx的过去式/复数/现在分词"
-            if tag_mask == 0 and collins == 0 and re.match(
-                r"^[a-zA-Z\s]+的(过去式|过去分词|现在分词|复数|第三人称单数|比较级|最高级)",
-                translation,
-            ):
+            if not (raw or row["oxford"] == "1" or collins or w in bands or w in additions
+                    or w in DEFINITIONS or 0 < bnc <= 35000 or 0 < frq <= 35000):
                 continue
-
-            phonetic = (row.get("phonetic") or "").strip()
-            # Keep first phonetic if multiple separated by comma/semicolon
+            if w not in bands and not raw and not WORD.fullmatch(w):
+                continue
+            meaning = clean_translation(row["translation"])
+            if not meaning:
+                continue
+            encountered[w] += 1
+            if original != w and w in words:
+                continue
+            if original != w and w not in COMMON:
+                proper[w] = original
+            else:
+                proper.pop(w, None)
+            mask = labels[w] & ~CET | bands.get(w, 0) | additions.get(w, 0)
+            if row["oxford"] == "1":
+                mask |= TAG_BITS["oxford"]
+            if w in primary and 0 < rank <= 1500 and mask & (TAG_BITS["zk"] | TAG_BITS["gk"]):
+                mask |= TAG_BITS["ky"]
+            phonetic = row["phonetic"].strip()
             if len(phonetic) > 32:
                 phonetic = re.split(r"[,;]", phonetic)[0].strip()
+            words[w] = [phonetic, meaning, mask, rank, collins]
+    for w, pair in DEFINITIONS.items():
+        words.setdefault(w, ["", "", bands.get(w, 0) | additions.get(w, 0), 0, 0])[:2] = pair
+    return words, labels, proper, forward, reverse, plurals, encountered
 
-            words[raw_word] = [phonetic, translation, tag_mask, freq_rank, collins]
 
-    print(f"[parsed] kept {len(words)} words. Tag distribution: {dict(tag_counter)}")
-
-    # Parse lemma.en.txt (format: "base/freq -> form1,form2,...")
-    lemmas: dict[str, str] = {}
-    print("[parsing] lemma.en.txt ...")
-    with open(lemma_path, "r", encoding="utf-8", errors="ignore") as f:
+def morphology(words, aliases, forward, reverse, plurals):
+    # Only merge known inflections with two-way evidence when the surface is
+    # itself an examinable dictionary entry. Preserve lexicalized forms.
+    candidates = defaultdict(set)
+    with source("lemma.en.txt").open(encoding="utf8") as f:
         for line in f:
-            line = line.strip()
-            if not line or line.startswith(";") or "->" not in line:
-                continue
-            left, right = line.split("->", 1)
+            left, arrow, right = line.partition("->")
             base = left.split("/")[0].strip().lower()
-            if base not in words:
+            if not arrow or base not in words:
                 continue
-            for form in right.split(","):
-                form = form.strip().lower()
-                if WORD_RE.match(form) and form != base:
-                    # Only map form -> base if form itself isn't an independent core exam/collins headword
-                    # OR if form is clearly an inflection not in words
-                    if form not in words:
-                        lemmas[form] = base
-                    else:
-                        # If form IS in words, still map if it has no exam tag & low collins
-                        # e.g., "running" vs "ran" ("ran" should map to "run", "buildings" -> "building")
-                        f_entry = words[form]
-                        if f_entry[2] == 0 and f_entry[4] == 0:
-                            lemmas[form] = base
+            for raw in right.split(","):
+                surface = raw.strip().lower()
+                if surface != base and SHAPE.fullmatch(surface):
+                    candidates[surface].add(base)
+    lemmas = {}
+    collisions = []
+    for surface in sorted(set(candidates) | set(forward) | set(reverse)):
+        if surface in INDEPENDENT:
+            continue
+        base = reverse.get(surface)
+        if base not in words:
+            choices = set(w for w in forward[surface] if w in words) or candidates[surface]
+            if len(choices) != 1:
+                if len(choices) > 1:
+                    collisions.append(surface)
+                continue
+            base = next(iter(choices))
+        if surface in words:
+            if reverse.get(surface) != base or base not in forward[surface]:
+                continue
+            entry = words[surface]
+            # Protect ranked independent headwords and derived words, except
+            # verified noun plurals or unambiguous inflection-only definitions.
+            if (base, surface) not in plurals and (entry[2] or entry[4]):
+                if not re.search(r"的(?:过去式|过去分词|复数|第三人称单数|现在分词)", entry[1]):
+                    continue
+        lemmas[surface] = base
+    lemmas.update(FORCED)
+    aliases = {k: v for k, v in aliases.items() if v in words and k != v}
+    combined = {**lemmas, **aliases}
+    def canonical(word):
+        path = set()
+        while word in combined:
+            if word in path:
+                raise ValueError(f"Cyclic inflection {path}")
+            path.add(word)
+            word = combined[word]
+        return word
+    aliases = {k: canonical(k) for k in aliases}
+    lemmas = {k: canonical(k) for k in lemmas if k not in aliases}
+    for key, base in {**aliases, **lemmas}.items():
+        if base not in words:
+            raise ValueError(f"Unresolved inflection {key} -> {base}")
+        if key in words:
+            words[base][2] |= words[key][2]
+    return aliases, lemmas, collisions
 
-    # Merge exchange_map from ECDICT (especially good for irregular verbs/comparatives)
-    for form, base in exchange_map.items():
-        if base in words and form != base and form not in lemmas:
-            if form not in words:
-                lemmas[form] = base
-            else:
-                f_entry = words[form]
-                # Map inflected form to base if the form is unranked/stubbed
-                if f_entry[2] == 0 and f_entry[4] == 0:
-                    lemmas[form] = base
 
-    # Also ensure key irregular verb/plural forms ALWAYS map to their base word
-    # even if they happen to have an entry in ECDICT (e.g., "went" -> "go", "saw" -> leave "saw" since it's a noun too? No, better check carefully!)
-    # Notice: if form is a high-frequency word itself like "left", "building", "saw", "felt", keeping its own dictionary entry prevents wrong definitions!
-    # While purely inflected forms like "went", "brought", "taught", "caught", "bought", "children", "mice", "teeth", "feet", "women", "men" should map cleanly if not independent headwords.
-
-    print(f"[lemmas] total inflection mappings: {len(lemmas)}")
-
+def package(words, proper, aliases, lemmas):
+    # Keep surface entries in the dictionary for legacy imports. Count a
+    # canonical key only once per book, regardless of aliases and inflections.
+    inventory = {tag: sorted(w for w, e in words.items()
+                             if e[2] & TAG_BITS[tag] and w not in lemmas and w not in aliases)
+                 for tag in BOOKS}
     payload = {
-        "version": 1,
-        "stats": {
-            "wordCount": len(words),
-            "lemmaCount": len(lemmas),
-        },
-        "words": words,
-        "lemmas": lemmas,
+        "version": 2, "dataVersion": VERSION,
+        "stats": {"wordCount": len(words), "lemmaCount": len(lemmas)},
+        "words": words, "lemmas": lemmas, "aliases": aliases, "proper": proper,
+        "cet6Only": sorted(set(inventory["cet6"]) - set(inventory["cet4"])),
     }
+    return payload, inventory
 
-    OUT_FILE.parent.mkdir(parents=True, exist_ok=True)
-    raw_bytes = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    with gzip.open(OUT_FILE, "wb", compresslevel=9) as gz:
-        gz.write(raw_bytes)
 
-    gz_size = OUT_FILE.stat().st_size
-    print(
-        f"[done] wrote {OUT_FILE.relative_to(ROOT)} "
-        f"(raw: {len(raw_bytes) / 1024 / 1024:.2f} MB, gzip: {gz_size / 1024 / 1024:.2f} MB)"
+def main():
+    bands, aliases, primary = load_cet()
+    additions = supplement()
+    words, labels, proper, forward, reverse, plurals, encountered = parse_lexicon(bands, primary, additions)
+    aliases, lemmas, collisions = morphology(words, aliases, forward, reverse, plurals)
+    payload, books = package(words, proper, aliases, lemmas)
+    missing = sorted(w for w in bands if w not in words and w not in aliases)
+    if missing:
+        raise ValueError(f"CET entries without definition or alias: {missing}")
+    from lexical_audit import audit
+    audit(payload, books, labels, encountered, collisions, reverse, plurals, additions)
+    DATA.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", compresslevel=9, mtime=0) as f:
+        f.write(raw)
+    OUT_FILE.write_bytes(buf.getvalue())
+    index = {"version": VERSION, "books": books}
+    (ROOT / "src/lib/book-data.json").write_text(
+        json.dumps(index, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf8", newline="\n"
     )
+    print(payload["stats"], "gzip", len(buf.getvalue()), "aliases", len(aliases), "proper", len(proper))
+    print("books", {k: len(v) for k, v in books.items()})
 
 
 if __name__ == "__main__":

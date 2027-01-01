@@ -1,3 +1,5 @@
+@import './floating-card.css';
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -71,13 +73,77 @@ option {
   }
 }
 
-.tl-linger-bar {
-  transform-origin: left center;
-  animation-name: tlProgressShrink;
-  animation-timing-function: linear;
-  animation-fill-mode: forwards;
+.tl-pills {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
 }
 
-.tl-linger-paused {
-  animation-play-state: paused !important;
+.tl-card {
+  position: relative;
+  min-width: 0;
 }
+
+.tl-review-label { color: #e1cbff; font-size: calc(11px * var(--tl-scale)); }
+.tl-pill[aria-expanded=true] { --tl-pill-border: #fda4af; }
+.tl-pill[data-review=true] { --tl-pill-border: #c4b5fd; }
+.tl-pill[data-review=true] strong { max-width: calc(100% - 32px * var(--tl-scale)); }
+.tl-pill:focus-visible, .tl-details button:focus-visible { outline: 2px solid #fb7185; outline-offset: 2px; }
+
+.tl-linger-bar {
+  position: absolute;
+  left: calc(6px * var(--tl-scale));
+  right: calc(6px * var(--tl-scale));
+  bottom: 0;
+  height: calc(1.5px * var(--tl-scale));
+  background: linear-gradient(90deg, #fb7185, #b794f4);
+  transform-origin: left center;
+  animation: tlProgressShrink linear forwards;
+}
+
+/* The padded area bridges the gap between the word and its controls. */
+.tl-popover {
+  position: absolute;
+  padding: 5px 0;
+  transform: translateX(-50%);
+  z-index: 2;
+  cursor: default;
+}
+
+.tl-details {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  padding: 10px 12px 6px;
+  border: 1px solid rgb(15 23 42 / .12);
+  border-radius: 12px;
+  background: rgb(255 255 255 / .97);
+  color: #18181b;
+  box-shadow: 0 5px 18px rgb(0 0 0 / .22);
+  font-size: 13px;
+}
+
+.dark .tl-details {
+  background: rgb(24 24 28 / .97);
+  border-color: rgb(255 255 255 / .18);
+  color: #fafafa;
+}
+
+.tl-definition { margin-top: 3px; white-space: normal; }
+.tl-actions, .tl-grades {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.tl-actions { border-top: 1px solid rgb(148 163 184 / .23); padding-top: 4px; }
+.tl-actions button { display:grid; place-items:center; width: 28px; height: 26px; }
+.tl-details button { border-radius: 6px; }
+.tl-recall { margin-top: 4px; padding: 4px 6px; }
+.tl-grades button { flex: 1; padding: 4px 2px; }
+.tl-grades button, .tl-recall { color: #6d28d9; background: rgb(139 92 246 / .12); }
+.dark .tl-grades button, .dark .tl-recall { color: #ddd6fe; }
+.tl-details button:hover { color: #e11d48; background: rgb(244 63 94 / .10); }
+.dark .tl-details button:hover { color: #fda4af; }

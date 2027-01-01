@@ -9,6 +9,10 @@ export interface AIExplainItemInput {
   fallbackMeaning: string;
 }
 
+export function contextKey(item: Pick<AIExplainItemInput, 'lemma' | 'sentence' | 'surface'>): string {
+  return JSON.stringify([item.lemma.toLowerCase(), item.surface, item.sentence]);
+}
+
 export function isAIConfigured(ai: AIConfig): boolean {
   return Boolean(ai.enabled && ai.baseUrl.trim() && ai.apiKey.trim() && ai.model.trim());
 }
@@ -27,7 +31,7 @@ export async function explainWordsWithAI(
   }
 
   const cached = await getVideoAICache(videoId);
-  const missing = items.filter((item) => !cached[item.lemma]);
+  const missing = items.filter((item) => !cached[contextKey(item)]);
 
   if (missing.length === 0) {
     return cached;
@@ -55,7 +59,9 @@ export async function explainWordsWithAI(
     const now = Date.now();
     const batchRecords: Record<string, AIWordExplanation> = {};
     for (const [lemma, val] of Object.entries(resp.data)) {
-      const key = lemma.toLowerCase();
+      const target = slice.find((item) => item.lemma.toLowerCase() === lemma.toLowerCase());
+      if (!target) continue;
+      const key = contextKey(target);
       if (val?.meaning) {
         const record: AIWordExplanation = {
           meaning: val.meaning.trim(),

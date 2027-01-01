@@ -1,3 +1,5 @@
+import { contextKey } from '../lib/ai';
+import type { AIWordExplanation } from '../lib/types';
 import React, { useState } from 'react';
 import { Check, Play, Sparkles, Star, Volume2 } from 'lucide-react';
 import { playPronunciation } from '../lib/audio';
@@ -12,12 +14,14 @@ interface WordCardProps {
   isSaved: boolean;
   isActive?: boolean;
   isUpcoming?: boolean;
+  known?: boolean;
+  aiMap: Record<string,AIWordExplanation>;
   aiEnabled: boolean;
   aiLoading?: boolean;
   onSeek: (startMs: number) => void;
   onMarkKnown: (lemma: string) => void;
   onToggleSave: (item: VideoVocabItem, occ?: WordOccurrence) => void;
-  onAIExplainSingle?: (item: VideoVocabItem) => void;
+  onAIExplainSingle?: (item: VideoVocabItem, occ?: WordOccurrence) => void;
 }
 
 export const WordCard: React.FC<WordCardProps> = ({
@@ -27,7 +31,7 @@ export const WordCard: React.FC<WordCardProps> = ({
   isSaved,
   isActive = false,
   isUpcoming = false,
-  aiEnabled,
+  known, aiMap, aiEnabled,
   aiLoading = false,
   onSeek,
   onMarkKnown,
@@ -42,7 +46,8 @@ export const WordCard: React.FC<WordCardProps> = ({
   const surface = activeOcc?.surface || item.sampleSurface;
   const timestampMs = activeOcc?.startMs ?? item.firstStartMs;
 
-  const segments = splitHighlightedSentence(sentence, surface, item.lemma);
+  const explanation = aiMap[contextKey({lemma:item.lemma,surface,sentence})];
+  const segments = splitHighlightedSentence(sentence, surface, item.lemma,activeOcc?.spans);
 
   const handlePlayAudio = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -126,13 +131,13 @@ export const WordCard: React.FC<WordCardProps> = ({
 
         {/* Action buttons */}
         <div className="flex items-center gap-0.5 shrink-0">
-          {aiEnabled && onAIExplainSingle && !item.aiExplanation && (
+          {aiEnabled && onAIExplainSingle && !explanation && (
             <button
               type="button"
               disabled={aiLoading}
               onClick={(e) => {
                 e.stopPropagation();
-                onAIExplainSingle(item);
+                onAIExplainSingle(item,activeOcc);
               }}
               title="AI 语境精解"
               className="p-1.5 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-50 dark:text-zinc-400 dark:hover:text-violet-300 dark:hover:bg-violet-500/15 transition-colors disabled:opacity-40"
@@ -161,7 +166,7 @@ export const WordCard: React.FC<WordCardProps> = ({
               e.stopPropagation();
               onMarkKnown(item.lemma);
             }}
-            title="标为已掌握（以后不再显示）"
+            title={known?'取消掌握':'标为已掌握'} aria-pressed={!!known}
             className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-zinc-400 dark:hover:text-emerald-400 dark:hover:bg-emerald-500/15 transition-colors"
           >
             <Check className="w-3.5 h-3.5" />
@@ -169,16 +174,21 @@ export const WordCard: React.FC<WordCardProps> = ({
         </div>
       </div>
 
+      {(known || item.filterReason || item.lemma.includes(' ')) &&
+        <div className="mt-1 flex gap-2 text-[11px] text-violet-600 dark:text-violet-300">
+          {item.lemma.includes(' ') && <b>短语</b>}
+          {known ? <button onClick={()=>onMarkKnown(item.lemma)}>已掌握 · 撤销</button> : item.filterReason}
+        </div>}
       {/* AI Contextual Meaning (if available) */}
-      {item.aiExplanation && (
+      {explanation && (
         <div className="mt-1.5 rounded-lg px-2 py-1.5 bg-violet-50/90 border border-violet-200/70 dark:bg-violet-500/[0.12] dark:border-violet-500/25">
           <div className="flex items-center gap-1 text-[12.5px] font-medium text-violet-900 dark:text-violet-200">
             <Sparkles className="w-3 h-3 text-violet-500 shrink-0" />
-            <span>{item.aiExplanation.meaning}</span>
+            <span>{explanation.meaning}</span>
           </div>
-          {item.aiExplanation.note && (
+          {explanation.note && (
             <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300/80 leading-snug">
-              {item.aiExplanation.note}
+              {explanation.note}
             </p>
           )}
         </div>
@@ -187,7 +197,7 @@ export const WordCard: React.FC<WordCardProps> = ({
       {/* Base Dictionary Translation */}
       <p
         className={`mt-1.5 leading-snug ${
-          item.aiExplanation
+          explanation
             ? 'text-[11.5px] text-slate-500 dark:text-zinc-400'
             : 'text-[13px] text-slate-700 dark:text-zinc-200'
         }`}

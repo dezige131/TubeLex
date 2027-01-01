@@ -33,6 +33,14 @@ import {
 } from 'lucide-react';
 import { ExamTagBadges } from '../../components/Badge';
 import { WordbookReview } from '../../components/WordbookReview';
+import { WordWindow } from '../../components/WordWindow';
+import { StudyOverview } from './StudyOverview';
+import { StudySettings } from './StudySettings';
+import { FloatingPreview, FloatingSettings } from './FloatingSettings';
+import { BackupPreview, type ImportState } from './BackupPreview';
+import { dailyPlan, dumpLearning, schedules, studyDay, readRecoverySnapshot, deleteRecoverySnapshot, type LearningData } from '../../lib/learning';
+import { onStorageChanges, previewBackup } from '../../lib/storage';
+import { ChartNoAxesCombined, CalendarDays } from 'lucide-react';
 import { testAIConnection } from '../../lib/ai';
 import { playPronunciation } from '../../lib/audio';
 import {
@@ -65,14 +73,23 @@ import {
   updateSettings,
 } from '../../lib/storage';
 import type {
-  BackupPayload,
+
   ExamTag,
   SavedWordRecord,
   ThemePreference,
   UserSettings,
 } from '../../lib/types';
 
-type OptionsTab = 'wordbook' | 'known' | 'settings' | 'ai' | 'backup';
+const tabs = ['overview', 'review', 'wordbook', 'known', 'settings', 'ai', 'backup'] as const;
+type OptionsTab = typeof tabs[number];
+function route() {
+  const hash = window.location.hash.slice(1).replace(/^video%3D/i, 'video=');
+  const id = new URLSearchParams(hash).get('video') ?? '';
+  const video = /^[a-zA-Z0-9_-]+$/.test(id) ? id : '';
+  const tab: OptionsTab = video ? 'wordbook' : tabs.find(k => k === hash) ?? 'overview';
+  return { tab, video: video || 'all' };
+}
+const rowKey = (word: SavedWordRecord) => word.lemma;
 type WordbookTagFilter = 'all' | 'untagged' | ExamTag;
 type WordbookSort = 'recent' | 'encounters' | 'alpha';
 
@@ -105,12 +122,14 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain;
 }
 
 export default function OptionsApp() {
-  const initialHash = window.location.hash.replace('#', '') as OptionsTab;
-  const [tab, setTab] = useState<OptionsTab>(
-    ['wordbook', 'known', 'settings', 'ai', 'backup'].includes(initialHash)
-      ? initialHash
-      : 'wordbook',
-  );
+  const [tab, setTab] = useState<OptionsTab>(() => route().tab);
+  const [learning, setLearning] = useState<LearningData>({ events: [], exposures: [] });
+  const [today, setToday] = useState(() => studyDay());
+  const [loaded, setLoaded] = useState(false);
+  const [backup, setBackup] = useState<ImportState>();
+  const [restoring, setRestoring] = useState(false);
+  const [recoveryDate, setRecoveryDate] = useState('');
+  const [review, startReview] = useState<{ words: SavedWordRecord[]; label: string; videoId?: string }>();
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [savedWords, setSavedWords] = useState<SavedWordRecord[]>([]);
   const [knownWords, setKnownWords] = useState<string[]>([]);
@@ -120,9 +139,15 @@ export default function OptionsApp() {
   // Wordbook & Known search/filter/sort state
   const [wordbookQuery, setWordbookQuery] = useState('');
   const [wordbookTagFilter, setWordbookTagFilter] = useState<WordbookTagFilter>('all');
-  const [wordbookVideoFilter, setWordbookVideoFilter] = useState<string>('all');
+  const [wordbookVideoFilter, setWordbookVideoFilter] = useState<string>(() => route().video);
   const [wordbookSort, setWordbookSort] = useState<WordbookSort>('recent');
-  const [wordbookReviewing, setWordbookReviewing] = useState(false);
+  const [kind, setKind] = useState<'all' | 'word' | 'phrase'>('all');
+  const [archive, setArchive] = useState<'all' | 'active' | 'known'>('all');
+  const [batchPhrases, setBatchPhrases] = useState(false);
+  const knownSet = useMemo(() => new Set(knownWords), [knownWords]);
+  const states = useMemo(() => schedules(learning.events), [learning]);
+  const plan = useMemo(() => dailyPlan(savedWords, knownSet, states, settings.dailyNewLimit, today),
+    [savedWords, knownSet, states, settings.dailyNewLimit, today]);
   const [expandedLemmas, setExpandedLemmas] = useState<Set<string>>(() => new Set());
   const [knownQuery, setKnownQuery] = useState('');
   const [knownBatchInput, setKnownBatchInput] = useState('');
@@ -140,21 +165,63 @@ export default function OptionsApp() {
     window.setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
   };
 
+  useEffect(() => {
+    if (tab !== 'backup' || restoring) return;
+    let cancelled = false;
+    void readRecoverySnapshot().then(value => {
+      if (!cancelled) setRecoveryDate(value?.exportedAt ?? '');
+    }).catch(() => { if (!cancelled) showToast('读取恢复副本失败'); });
+    return () => { cancelled = true; };
+  }, [tab, restoring]);
+
+  const loadStudy = async () => {
+    setToday(studyDay());
+    try {
+      setLearning(await dumpLearning());
+      setLoaded(true);
+    } catch {
+      setLoaded(false);
+      showToast('读取学习记录失败，请重试');
+    }
+  };
   const reloadAll = async () => {
-    const [s, saved, known] = await Promise.all([
-      getSettings(),
-      getSavedWords(),
-      getKnownWords(),
-    ]);
+    const [s, saved, known] = await Promise.all([getSettings(), getSavedWords(), getKnownWords()]);
     setSettings(s);
     setAiDraft(s.ai);
     setSavedWords(saved);
     setKnownWords(Array.from(known).sort());
     setIsDark(resolveSystemDarkTheme(s.theme));
+    await loadStudy();
   };
 
+  function navigate(target: string) {
+    window.location.hash = target;
+    startReview(undefined);
+  }
   useEffect(() => {
-    void reloadAll();
+    void reloadAll().catch(() => showToast('读取收藏失败，请重新加载'));
+    const stop = onStorageChanges({
+      onKnownWords: next => setKnownWords(Array.from(next).sort()),
+      onSavedWords: setSavedWords,
+      onSettings: setSettings,
+    });
+    const syncRoute = () => {
+      const {tab: page, video} = route();
+      setTab(page);
+      setWordbookVideoFilter(video);
+      startReview(undefined);
+      void loadStudy();
+    };
+    const onFocus = () => { void loadStudy(); };
+    const dailyRefresh = setInterval(() => setToday(studyDay()), 60_000);
+    window.addEventListener('focus', onFocus);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      stop();
+      clearInterval(dailyRefresh);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, []);
 
   useEffect(() => {
@@ -201,21 +268,12 @@ export default function OptionsApp() {
     return Array.from(map.values()).sort((a, b) => b.count - a.count || b.latestAt - a.latestAt);
   }, [savedWords]);
 
-  // Reset video filter if the selected video no longer exists after deletions
-  useEffect(() => {
-    if (
-      wordbookVideoFilter !== 'all' &&
-      !videoFilterOptions.some((v) => v.videoId === wordbookVideoFilter)
-    ) {
-      setWordbookVideoFilter('all');
-    }
-  }, [wordbookVideoFilter, videoFilterOptions]);
-
-  // Words scoped by selected video (used to calculate dynamic exam-tag counts)
-  const videoScopedSaved = useMemo(() => {
-    if (wordbookVideoFilter === 'all') return savedWords;
-    return savedWords.filter((w) => w.contexts.some((c) => c.videoId === wordbookVideoFilter));
-  }, [savedWords, wordbookVideoFilter]);
+  // A deep link to a video with no saved words should display an empty scope.
+  const videoScopedSaved = useMemo(() => savedWords.filter(w => {
+    if (kind !== 'all' && w.lemma.includes(' ') !== (kind === 'phrase')) return false;
+    if (archive !== 'all' && knownSet.has(w.lemma) !== (archive === 'known')) return false;
+    return wordbookVideoFilter === 'all' || w.contexts.some(c => c.videoId === wordbookVideoFilter);
+  }), [savedWords, wordbookVideoFilter, archive, kind, knownSet]);
 
   const tagFilterCounts = useMemo(() => {
     const counts: Record<WordbookTagFilter, number> = {
@@ -285,7 +343,8 @@ export default function OptionsApp() {
     return sorted;
   }, [videoScopedSaved, wordbookTagFilter, wordbookQuery, wordbookSort]);
 
-  const hasActiveWordbookFilter =
+  const reviewable = useMemo(() => filteredSaved.filter(w => !knownSet.has(w.lemma)), [filteredSaved, knownSet]);
+  const hasActiveWordbookFilter = kind !== 'all' || archive !== 'all' ||
     wordbookTagFilter !== 'all' ||
     wordbookVideoFilter !== 'all' ||
     wordbookQuery.trim().length > 0;
@@ -319,19 +378,18 @@ export default function OptionsApp() {
 
   const handleMasterSavedWord = async (lemma: string) => {
     const nextKnown = await addKnownWords([lemma]);
-    const nextSaved = await removeSavedWord(lemma);
     setKnownWords(Array.from(nextKnown).sort());
-    setSavedWords(nextSaved);
-    showToast(`已将 ${lemma} 标记为已掌握`);
+    showToast('已归档 ' + lemma + '，原句与学习记录已保留');
+    await loadStudy();
   };
 
   const handleBatchAddKnown = async () => {
     const tokens = knownBatchInput
-      .split(/[\s,，;；\n]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => /^[a-z]{2,24}$/.test(s));
+      .split(batchPhrases ? /[,，;；\n]+/ : /[\s,，;；\n]+/)
+      .map(s => s.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter(s => s.length <= 160 && /^[a-z]+(?:[’' .-][a-z]+)*$/.test(s));
     if (tokens.length === 0) {
-      showToast('请输入有效的英文单词（以空格、逗号或换行分隔）');
+      showToast('请输入有效的英文单词或短语');
       return;
     }
     const next = await addKnownWords(tokens);
@@ -343,6 +401,8 @@ export default function OptionsApp() {
   const handleRemoveKnown = async (word: string) => {
     const next = await removeKnownWord(word);
     setKnownWords(Array.from(next).sort());
+    showToast('已重新加入学习 · ' + word);
+    await loadStudy();
   };
 
   const handleToggleExamWordlist = (tag: ExamTag) => {
@@ -405,22 +465,44 @@ export default function OptionsApp() {
       JSON.stringify(payload, null, 2),
       'application/json;charset=utf-8',
     );
-    showToast('已导出全量 JSON 备份文件');
+    showToast('已导出 JSON 备份，已排除 API Key');
   };
 
   const handleImportJSON = async (file: File) => {
+    setBackup(undefined);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as BackupPayload;
-      await restoreBackupPayload(parsed);
-      await reloadAll();
-      showToast('备份数据已成功恢复！');
+      const payload: unknown = JSON.parse(await file.text());
+      const summary = await previewBackup(payload);
+      setBackup({ name: file.name, payload, summary });
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入失败：文件格式无效');
     }
   };
+  const previewRecovery = async () => {
+    try {
+      const payload = await readRecoverySnapshot();
+      if (!payload) { setRecoveryDate(''); return; }
+      const summary = await previewBackup(payload);
+      setBackup({ name: '上次导入前的本机副本', payload, summary });
+    } catch { showToast('无法读取本机副本'); }
+  };
+
+  const applyBackup = async (mode: 'merge' | 'replace') => {
+    if (!backup || restoring) return;
+    setRestoring(true);
+    try {
+      await restoreBackupPayload(backup.payload, mode);
+      setBackup(undefined);
+      await reloadAll();
+      showToast('备份恢复成功');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢复失败');
+    } finally { setRestoring(false); }
+  };
 
   const navItems: { id: OptionsTab; label: string; icon: React.FC<any>; badge?: number }[] = [
+    { id: 'overview', label: '学习概览', icon: ChartNoAxesCombined },
+    { id: 'review', label: '复习中心', icon: CalendarDays, badge: plan.pending.length },
     { id: 'wordbook', label: '收藏生词本', icon: BookMarked, badge: savedWords.length },
     { id: 'known', label: '已掌握熟词', icon: CheckCircle2, badge: knownWords.length },
     { id: 'settings', label: '筛选与显示', icon: Sliders },
@@ -482,7 +564,7 @@ export default function OptionsApp() {
         {/* Main Content Grid */}
         <div className="max-w-6xl mx-auto px-6 py-7 grid grid-cols-1 md:grid-cols-12 gap-7">
           {/* Left Navigation */}
-          <aside className="md:col-span-3 space-y-1.5">
+          <aside className="grid grid-cols-2 sm:grid-cols-3 md:block md:col-span-3 md:space-y-1.5 gap-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -490,11 +572,7 @@ export default function OptionsApp() {
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => {
-                    setTab(item.id);
-                    if (item.id !== 'wordbook') setWordbookReviewing(false);
-                    window.location.hash = item.id;
-                  }}
+                  onClick={() => navigate(item.id)}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13.5px] font-semibold transition-all ${
                     active
                       ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-zinc-950'
@@ -522,38 +600,18 @@ export default function OptionsApp() {
           </aside>
 
           {/* Right Main Pane */}
-          <main className="md:col-span-9 space-y-5">
-            {/* TAB 1: WORDBOOK */}
-            {tab === 'wordbook' && wordbookReviewing && (
-              <WordbookReview
-                words={filteredSaved}
-                preferredVideoId={
-                  wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined
-                }
-                accent={settings.accent}
-                scopeLabel={(() => {
-                  const parts: string[] = [];
-                  if (wordbookVideoFilter !== 'all') {
-                    const vid = videoFilterOptions.find((v) => v.videoId === wordbookVideoFilter);
-                    if (vid) {
-                      parts.push(
-                        vid.title.length > 22 ? `${vid.title.slice(0, 22)}…` : vid.title,
-                      );
-                    }
-                  }
-                  if (wordbookTagFilter !== 'all') {
-                    const tagOpt = WORDBOOK_TAG_FILTERS.find((t) => t.id === wordbookTagFilter);
-                    if (tagOpt) parts.push(tagOpt.label);
-                  }
-                  const scopeName = parts.length > 0 ? parts.join(' · ') : '全部收藏生词';
-                  return `${scopeName}（共 ${filteredSaved.length} 词）`;
-                })()}
-                onMasterWord={handleMasterSavedWord}
-                onExit={() => setWordbookReviewing(false)}
-              />
-            )}
+          <main className="md:col-span-9 space-y-5 min-w-0">
+            {review && <WordbookReview words={review.words} preferredVideoId={review.videoId}
+              accent={settings.accent} scopeLabel={review.label} onMasterWord={handleMasterSavedWord}
+              onExit={() => { startReview(undefined); void loadStudy(); }} />}
+            {!review && (tab === 'overview' || tab === 'review') && (loaded
+              ? <StudyOverview saved={savedWords} known={knownSet} learning={learning}
+                  states={states} limit={settings.dailyNewLimit} today={today} reviewOnly={tab === 'review'}
+                  onStart={(words, label) => startReview({ words, label })}
+                  onOpen={navigate} />
+              : <button className="text-sm" onClick={() => void reloadAll()}>读取本地进度… 点击重试</button> )}
 
-            {tab === 'wordbook' && !wordbookReviewing && (
+            {tab === 'wordbook' && !review && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -565,12 +623,15 @@ export default function OptionsApp() {
                   <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      disabled={filteredSaved.length === 0}
-                      onClick={() => setWordbookReviewing(true)}
+                      disabled={reviewable.length === 0}
+                      onClick={() => startReview({
+                        words: reviewable, label: '收藏练习 · 共 ' + reviewable.length + ' 项',
+                        videoId: wordbookVideoFilter === 'all' ? undefined : wordbookVideoFilter,
+                      })}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-gradient-to-r from-rose-500 to-violet-600 hover:from-rose-600 hover:to-violet-700 text-white shadow-sm disabled:opacity-40 transition-all"
                     >
                       <Layers className="w-3.5 h-3.5" />
-                      速刷复习 ({filteredSaved.length})
+                      速刷复习 ({reviewable.length})
                     </button>
                     <button
                       type="button"
@@ -613,7 +674,19 @@ export default function OptionsApp() {
 
                 {/* Multi-dimensional Search, Video Filter, Exam Tag Filter & Sort Panel */}
                 <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-3.5 space-y-3 shadow-sm">
-                  {/* Row 1: Search + Video dropdown + Sort dropdown */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {(['all','word','phrase'] as const).map(k =>
+                      <button key={k} type="button" aria-pressed={kind===k} onClick={() => setKind(k)}
+                        className={'px-3 py-1.5 rounded-lg text-xs font-semibold ' + (kind===k ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-white/10')}>
+                        {{all:'全部',word:'单词',phrase:'短语'}[k]}
+                      </button>)}
+                    <select aria-label="学习状态" value={archive} onChange={e => setArchive(e.target.value as typeof archive)}
+                      className="ml-auto rounded-lg bg-slate-50 dark:bg-zinc-800 px-3 py-1.5 text-xs">
+                      <option value="all">全部状态</option>
+                      <option value="active">学习中</option>
+                      <option value="known">已归档</option>
+                    </select>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
                     <div className="relative sm:col-span-5">
                       <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -640,6 +713,8 @@ export default function OptionsApp() {
                         >
                           全部来源视频 ({videoFilterOptions.length} 个视频)
                         </option>
+                        {wordbookVideoFilter !== 'all' && !videoFilterOptions.some(v => v.videoId === wordbookVideoFilter) &&
+                          <option value={wordbookVideoFilter}>本片暂无收藏</option>}
                         {videoFilterOptions.map((v) => (
                           <option
                             key={v.videoId}
@@ -723,6 +798,8 @@ export default function OptionsApp() {
                         type="button"
                         onClick={() => {
                           setWordbookQuery('');
+                          setArchive('all');
+                          setKind('all');
                           setWordbookTagFilter('all');
                           setWordbookVideoFilter('all');
                         }}
@@ -748,18 +825,20 @@ export default function OptionsApp() {
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {filteredSaved.map((w) => {
+                  <WordWindow key={kind+archive+wordbookQuery+wordbookTagFilter+wordbookSort+wordbookVideoFilter}
+                    rows={filteredSaved} rowKey={rowKey} render={w => {
                       const preferredVid =
                         wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined;
                       const primaryCtx = pickPrimaryContext(w, preferredVid);
                       const otherContexts = primaryCtx
-                        ? w.contexts.filter((c) => c.videoId !== primaryCtx.videoId)
+                        ? w.contexts.filter(c => c !== primaryCtx)
                         : [];
                       const isExpanded = expandedLemmas.has(w.lemma);
-                      const activeAiMeaning = primaryCtx?.aiMeaning || w.aiMeaning;
+                      const activeAiMeaning = primaryCtx?.aiMeaning;
+                      const archived = knownSet.has(w.lemma);
+                      const schedule = states.get(w.lemma);
                       const segs = primaryCtx?.sentence
-                        ? splitHighlightedSentence(primaryCtx.sentence, w.lemma, w.lemma)
+                        ? splitHighlightedSentence(primaryCtx.sentence, primaryCtx.surface || w.lemma, w.lemma, primaryCtx.spans)
                         : [];
 
                       return (
@@ -767,11 +846,14 @@ export default function OptionsApp() {
                           key={w.lemma}
                           className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-4 shadow-sm hover:border-slate-300 dark:hover:border-white/15 transition-colors"
                         >
-                          <div className="flex items-start justify-between gap-3">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
                             <div>
                               <div className="flex items-center gap-2 flex-wrap">
                                 <span className="text-[18px] font-bold tracking-tight">
                                   {w.lemma}
+                                </span>
+                                <span className="text-xs text-slate-500 dark:text-zinc-400">
+                                  {archived ? '已归档' : !schedule ? '待新学' : schedule.due <= today ? '待复习' : (schedule.due-today) + ' 天后复习'}
                                 </span>
                                 {w.phonetic && (
                                   <span className="font-mono text-[13px] text-slate-500 dark:text-zinc-400">
@@ -811,12 +893,12 @@ export default function OptionsApp() {
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                onClick={() => handleMasterSavedWord(w.lemma)}
-                                title="已掌握并移出生词本"
+                                onClick={() => archived ? handleRemoveKnown(w.lemma) : handleMasterSavedWord(w.lemma)}
+                                title={archived ? '重新加入学习' : '标熟归档，保留原句及学习记录'}
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 transition-colors"
                               >
                                 <Check className="w-3.5 h-3.5" />
-                                标熟
+                                {archived ? '撤销标熟' : '标熟'}
                               </button>
                               <button
                                 type="button"
@@ -902,8 +984,9 @@ export default function OptionsApp() {
                               {otherContexts.map((ctx) => {
                                 const ctxSegs = splitHighlightedSentence(
                                   ctx.sentence,
+                                  ctx.surface || w.lemma,
                                   w.lemma,
-                                  w.lemma,
+                                  ctx.spans,
                                 );
                                 return (
                                   <div
@@ -966,8 +1049,7 @@ export default function OptionsApp() {
                           )}
                         </div>
                       );
-                    })}
-                  </div>
+                    }} />
                 )}
               </div>
             )}
@@ -980,19 +1062,22 @@ export default function OptionsApp() {
                     已掌握熟词表（{knownWords.length}）
                   </h2>
                   <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                    这里的单词将在所有 YouTube 视频中被永久静默过滤，点叉可恢复为生词
+                    已掌握的词条不会进入悬浮提示和日常复习。点击叉号可重新学习，已有的收藏原句会保留。
                   </p>
                 </div>
 
                 {/* Batch import */}
                 <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-4 space-y-2.5">
-                  <label className="text-[13px] font-semibold">批量添加已掌握单词</label>
+                  <div className="flex gap-3 items-center text-[13px]">
+                    <span className="font-semibold">批量添加已掌握词条</span>
+                    <label><input type="checkbox" checked={batchPhrases} onChange={e => setBatchPhrases(e.target.checked)}/> 保留短语中的空格</label>
+                  </div>
                   <div className="flex gap-2">
                     <textarea
                       rows={2}
                       value={knownBatchInput}
                       onChange={(e) => setKnownBatchInput(e.target.value)}
-                      placeholder="粘贴英文单词，支持空格、逗号或换行分隔，例如：mitigate, resilient, ubiquitous"
+                      placeholder={batchPhrases ? '用逗号或换行分隔，如 figure out, put up with' : '用空格、逗号或换行分隔，如 mitigate, resilient, ubiquitous'}
                       className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-black/30 border border-slate-200 dark:border-white/10 text-[13px] focus:outline-none focus:border-rose-400"
                     />
                     <button
@@ -1057,7 +1142,7 @@ export default function OptionsApp() {
                   </p>
                 </div>
 
-                {/* Vocabulary Filtering */}
+                <StudySettings settings={settings} onChange={patchSettings}/>
                 <section className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 space-y-4">
                   <h3 className="text-[15px] font-bold">生词判定规则（混合双模式）</h3>
 
@@ -1174,6 +1259,11 @@ export default function OptionsApp() {
                             );
                           })}
                         </div>
+                        {settings.targetWordlists.includes('cet6') && <label className="flex items-center gap-2 mt-3 text-[13px]">
+                          <input type="checkbox" checked={settings.cet6Only}
+                            onChange={e => patchSettings({cet6Only:e.target.checked})}/>
+                          仅选六级增量词（勾选四级时仍会单独包含四级）
+                        </label>}
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 dark:border-white/[0.07] space-y-2.5">
@@ -1288,67 +1378,13 @@ export default function OptionsApp() {
                     <input
                       type="checkbox"
                       checked={settings.floatingEnabled}
+                      aria-label="开启播放器内悬浮生词条"
                       onChange={(e) => patchSettings({ floatingEnabled: e.target.checked })}
                       className="w-5 h-5 accent-rose-500 cursor-pointer"
                     />
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-semibold">鼠标悬停悬浮词卡自动暂停视频</div>
-                      <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                        方便从容听发音、看释义或点击标熟/收藏，移开鼠标自动恢复播放
-                      </p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.autoPauseOnHover}
-                      onChange={(e) => patchSettings({ autoPauseOnHover: e.target.checked })}
-                      className="w-5 h-5 accent-rose-500 cursor-pointer"
-                    />
-                  </div>
-
-                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <div>
-                      <div className="flex justify-between text-[13px] font-semibold mb-1.5">
-                        <span>防闪屏最短驻留时间</span>
-                        <span className="font-mono text-rose-600 dark:text-rose-400">
-                          {(settings.floatingLingerMs / 1000).toFixed(1)} 秒
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={2500}
-                        max={7500}
-                        step={500}
-                        value={settings.floatingLingerMs}
-                        onChange={(e) =>
-                          patchSettings({ floatingLingerMs: Number(e.target.value) })
-                        }
-                        className="w-full accent-rose-500"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[13px] font-semibold mb-1.5">
-                        <span>悬浮条同屏最多词卡数</span>
-                        <span className="font-mono text-rose-600 dark:text-rose-400">
-                          {settings.floatingMaxCards} 张
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={1}
-                        max={4}
-                        step={1}
-                        value={settings.floatingMaxCards}
-                        onChange={(e) =>
-                          patchSettings({ floatingMaxCards: Number(e.target.value) })
-                        }
-                        className="w-full accent-rose-500"
-                      />
-                    </div>
-                  </div>
+                  <FloatingSettings settings={settings} onChange={patchSettings} />
 
                   {/* Interactive Floating Window Position Customizer */}
                   <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-3">
@@ -1468,7 +1504,7 @@ export default function OptionsApp() {
                           window.addEventListener('pointerup', onUp);
                         }}
                         title="点击或按住拖动调整悬浮条在视频中的位置"
-                        className="sm:col-span-7 relative aspect-video rounded-xl overflow-hidden cursor-crosshair select-none bg-gradient-to-br from-slate-800 via-slate-900 to-zinc-950 border border-slate-300/60 dark:border-white/15 shadow-inner"
+                        className="sm:col-span-7 relative aspect-video rounded-xl overflow-hidden cursor-crosshair select-none bg-gradient-to-br from-slate-800 via-slate-500 to-slate-900 border border-slate-300/60 dark:border-white/15 shadow-inner"
                       >
                         {/* Subtle center crosshair */}
                         <div className="pointer-events-none absolute inset-y-0 left-1/2 w-[1px] bg-white/10" />
@@ -1476,16 +1512,7 @@ export default function OptionsApp() {
                           YouTube 字幕与控制栏区域
                         </div>
                         {/* Mini Floating Pill Preview */}
-                        <div
-                          style={{
-                            left: `${settings.floatingPosition.xPct}%`,
-                            bottom: `${settings.floatingPosition.yPct}%`,
-                            transform: 'translate(-50%, 0)',
-                          }}
-                          className="pointer-events-none absolute px-2.5 py-1 rounded-lg bg-white/95 text-slate-900 dark:bg-[#141418]/90 dark:text-white border border-rose-400/70 shadow-lg text-[10.5px] font-semibold whitespace-nowrap"
-                        >
-                          ubiquitous · 无所不在的
-                        </div>
+                        <FloatingPreview settings={settings} />
                       </div>
 
                       {/* X/Y Precision Sliders */}
@@ -1557,7 +1584,7 @@ export default function OptionsApp() {
                     </span>
                   </div>
                   <p className="mt-1 text-[13px] text-slate-500 dark:text-zinc-400">
-                    配置兼容 OpenAI 格式的接口后，可在 YouTube 右侧栏按需点击「AI 精析」或单卡 ✨ 按钮，结合当前字幕原句精准消除一词多义。结果按视频 ID 本地缓存，绝不自动偷跑费用。
+                    在 YouTube 右侧栏点击「AI 精析」或单卡 ✨ 按钮时，插件会将词条和对应原句发送到你配置的接口。结果按视频、词形和原句在本机缓存。
                   </p>
                 </div>
 
@@ -1696,19 +1723,31 @@ export default function OptionsApp() {
                     所有数据均保存在你的本地浏览器中，可随时打包 JSON 迁移到另一台设备
                   </p>
                 </div>
-
+                {recoveryDate && !backup && <section className="rounded-xl border border-indigo-200 dark:border-indigo-900 px-5 py-4 flex items-center justify-between gap-4 flex-wrap text-sm">
+                  <div><h3 className="font-semibold">上次导入前的本机副本</h3>
+                    <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{new Date(recoveryDate).toLocaleString()} · 下次恢复时自动替换</p></div>
+                  <div className="flex items-center gap-4">
+                    <button disabled={restoring} className="font-semibold text-indigo-600 dark:text-indigo-300" onClick={previewRecovery}>预览副本</button>
+                    <button disabled={restoring} className="text-slate-500 dark:text-zinc-400" onClick={async () => {
+                      if (!window.confirm('删除这份本机副本？当前学习记录会保留。')) return;
+                      try { await deleteRecoverySnapshot(); setRecoveryDate(''); }
+                      catch { showToast('删除副本失败'); }
+                    }}>删除副本</button>
+                  </div>
+                </section>}
+                {backup && <BackupPreview key={backup.name} backup={backup} current={savedWords.length} known={knownWords.length}
+                  busy={restoring} onCancel={() => setBackup(undefined)} onRestore={applyBackup} />}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 flex flex-col justify-between gap-4">
                     <div>
-                      <h3 className="text-[15px] font-bold">导出全量备份（JSON）</h3>
+                      <h3 className="text-[15px] font-bold">导出学习备份（JSON）</h3>
                       <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                        包含全部偏好设置、{knownWords.length} 个已掌握熟词和 {savedWords.length}{' '}
-                        条带原句时间戳的收藏生词。
+                        包含偏好、{knownWords.length} 项已掌握词汇、{savedWords.length} 项收藏及原句、复习与播放接触记录。排除 API Key。
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={handleExportJSON}
+                      onClick={() => handleExportJSON().catch(() => showToast('备份导出失败，请重试'))}
                       className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 transition-colors"
                     >
                       <Download className="w-4 h-4" />
@@ -1720,7 +1759,7 @@ export default function OptionsApp() {
                     <div>
                       <h3 className="text-[15px] font-bold">从备份恢复（JSON）</h3>
                       <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                        选择之前导出的 TubeLex JSON 文件，将覆盖恢复设置、熟词表和生词本。
+                        预览后可选择合并或覆盖。恢复前会自动保存一份本机副本，并保留本机 AI 配置。
                       </p>
                     </div>
                     <div>
@@ -1737,11 +1776,12 @@ export default function OptionsApp() {
                       />
                       <button
                         type="button"
+                        disabled={restoring}
                         onClick={() => fileInputRef.current?.click()}
                         className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold border border-slate-300 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors"
                       >
                         <Upload className="w-4 h-4" />
-                        选择 JSON 文件恢复
+                        选择文件并预览
                       </button>
                     </div>
                   </div>

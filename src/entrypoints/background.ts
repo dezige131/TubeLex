@@ -1,3 +1,5 @@
+import { registerStorage } from '../lib/storage';
+import { registerLearning } from '../lib/learning';
 import { browser } from 'wxt/browser';
 import type { AIConfig } from '../lib/types';
 
@@ -23,7 +25,24 @@ interface OpenOptionsMsg {
   tab?: string;
 }
 
-type RuntimeMsg = FetchAudioMsg | AIExplainMsg | OpenOptionsMsg;
+interface ClipMsg { type: 'TUBELEX_PLAY_CLIP'; videoId: string; startMs: number; endMs: number; rate: number; repeat: number }
+type RuntimeMsg = FetchAudioMsg | AIExplainMsg | OpenOptionsMsg | ClipMsg;
+
+async function playClip(msg: ClipMsg) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(msg.videoId) || !Number.isFinite(msg.startMs) || !Number.isFinite(msg.endMs)) return { ok: false };
+  const tabs = await browser.tabs.query({ url: 'https://www.youtube.com/watch*' });
+  const found = tabs.find(t => t.url && new URL(t.url).searchParams.get('v') === msg.videoId);
+  if (found?.id !== undefined) {
+    const reply = await browser.tabs.sendMessage(found.id, msg).catch(() => null);
+    if (reply?.ok) return reply;
+  }
+  const url = new URL('https://www.youtube.com/watch');
+  url.searchParams.set('v', msg.videoId);
+  url.searchParams.set('t', Math.max(0,Math.floor(msg.startMs/1000)) + 's');
+  url.hash = 'tubelex=' + [msg.startMs, msg.endMs, msg.rate || 1, msg.repeat || 1].join(',');
+  await browser.tabs.create({url:url.href, active:true});
+  return {ok:true};
+}
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
@@ -100,7 +119,7 @@ async function handleAIExplain(msg: AIExplainMsg) {
 
   const systemPrompt = [
     'You are an expert English-to-Chinese vocabulary tutor.',
-    'For each English word and its exact subtitle sentence, provide ONLY the most accurate, concise Chinese meaning in that specific context (with brief POS like "v. 缓解" or "adj. 无处不在的", max 18 Chinese chars), plus an optional short nuance note (<= 22 Chinese chars, omit if unnecessary).',
+    'For each English word or multi-word expression and its exact subtitle sentence, provide ONLY the most accurate, concise Chinese meaning in that specific context (with brief POS like "v. 缓解" or "adj. 无处不在的", max 18 Chinese chars), plus an optional short nuance note (<= 22 Chinese chars, omit if unnecessary).',
     'Return STRICT JSON ONLY as an object mapping each lowercase lemma to {"meaning": "...", "note": "..."} with no markdown fences.',
   ].join(' ');
 
@@ -148,9 +167,16 @@ async function handleAIExplain(msg: AIExplainMsg) {
 }
 
 export default defineBackground(() => {
+  registerStorage();
+  registerLearning();
   browser.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     const msg = message as RuntimeMsg | undefined;
     if (!msg || typeof msg !== 'object') return false;
+
+    if (msg.type === 'TUBELEX_PLAY_CLIP') {
+      playClip(msg).then(sendResponse).catch(() => sendResponse({ ok: false }));
+      return true;
+    }
 
     if (msg.type === 'TUBELEX_FETCH_AUDIO') {
       handleFetchAudio(msg.word, msg.accent)
@@ -170,7 +196,7 @@ export default defineBackground(() => {
 
     if (msg.type === 'TUBELEX_OPEN_OPTIONS') {
       const url = msg.tab
-        ? browser.runtime.getURL(`/options.html#${encodeURIComponent(msg.tab)}`)
+        ? browser.runtime.getURL('/options.html') + '#' + msg.tab
         : browser.runtime.getURL('/options.html');
       browser.tabs.create({ url }).catch(() => {
         browser.runtime.openOptionsPage();

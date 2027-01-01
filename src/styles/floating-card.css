@@ -1,0 +1,30 @@
+/* Scale the layout itself so dragging and hover hit areas follow the visible card. */
+.tl-pill {
+  --tl-scale: 1;
+  position: relative;
+  display: flex;
+  width: max-content;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  height: calc(30px * var(--tl-scale));
+  padding: 0 calc(11px * var(--tl-scale)) calc(1px * var(--tl-scale));
+  gap: calc(7px * var(--tl-scale));
+  overflow: hidden;
+  font-size: calc(13px * var(--tl-scale));
+  line-height: calc(18px * var(--tl-scale));
+  border: 1px solid;
+  border-radius: calc(10px * var(--tl-scale));
+  color: #fff;
+  cursor: inherit;
+  touch-action: none;
+}
+
+.tl-pill strong, .tl-gloss {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tl-pill strong { flex-shrink: 0; max-width: 100%; font-weight: 650; }
+.tl-gloss { color: #edeef3; font-size: calc(12px * var(--tl-scale)); }

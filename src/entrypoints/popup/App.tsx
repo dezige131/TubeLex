@@ -13,6 +13,7 @@ import {
   Sun,
   Volume2,
 } from 'lucide-react';
+import { dailyPlan, getSchedule } from '../../lib/learning';
 import { isAIConfigured } from '../../lib/ai';
 import {
   DEFAULT_SETTINGS,
@@ -30,6 +31,7 @@ import type {
 
 export default function PopupApp() {
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [task, setTask] = useState('');
   const [knownCount, setKnownCount] = useState(0);
   const [savedCount, setSavedCount] = useState(0);
   const [isDark, setIsDark] = useState(false);
@@ -39,6 +41,10 @@ export default function PopupApp() {
       setSettings(s);
       setKnownCount(known.size);
       setSavedCount(saved.length);
+      void getSchedule().then(states => {
+        const plan = dailyPlan(saved, known, states, s.dailyNewLimit);
+        setTask('到期 ' + plan.due.length + ' · 待新学 ' + plan.additions.length + ' · 今日已学 ' + (plan.reviewedToday + plan.newToday));
+      }).catch(() => setTask('查看复习中心'));
       setIsDark(resolveSystemDarkTheme(s.theme));
     });
   }, []);
@@ -109,6 +115,12 @@ export default function PopupApp() {
 
         {/* Body */}
         <div className="p-4 space-y-3.5">
+          <div className="rounded-xl flex gap-2 justify-between items-center px-3 py-2.5 bg-slate-900 dark:bg-white/10 text-white">
+            <button className="text-left text-[11px] text-slate-200" onClick={() => openOptionsTab('overview')}>
+              <b className="block text-[13px] text-white mb-0.5">今日任务</b>{task || '读取中…'}
+            </button>
+            <button onClick={() => openOptionsTab('review')} className="rounded-lg text-xs font-bold px-3 py-2 bg-rose-600 hover:bg-rose-500">去复习</button>
+          </div>
           {/* Stats */}
           <div className="grid grid-cols-2 gap-2.5">
             <button
