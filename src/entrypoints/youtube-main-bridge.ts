@@ -8,6 +8,17 @@
  *    to capture the authenticated timedtext payload and immediately restore previous CC state.
  */
 
+import {
+  createLogger,
+  LOG_BRIDGE_EVENT,
+  LOG_LEVEL_DATA_ATTR,
+  LOG_LEVEL_SYNC_EVENT,
+  normalizeLogLevel,
+  registerLogSink,
+  setGlobalLogLevel,
+  setLogContext,
+} from '../lib/logger';
+
 interface CaptionTrackMeta {
   baseUrl: string;
   languageCode: string;
@@ -43,6 +54,23 @@ declare global {
 export default defineUnlistedScript(() => {
   if (window.__TUBELEX_BRIDGE_LOADED__) return;
   window.__TUBELEX_BRIDGE_LOADED__ = true;
+
+  setLogContext('yt-bridge');
+  const initialLevel = normalizeLogLevel(
+    document.documentElement?.dataset?.[LOG_LEVEL_DATA_ATTR],
+    'warn',
+  );
+  setGlobalLogLevel(initialLevel);
+  registerLogSink((entry) => {
+    window.dispatchEvent(new CustomEvent(LOG_BRIDGE_EVENT, { detail: entry }));
+  });
+  window.addEventListener(LOG_LEVEL_SYNC_EVENT, (ev: Event) => {
+    const detail = (ev as CustomEvent<{ level?: unknown }>).detail;
+    setGlobalLogLevel(normalizeLogLevel(detail?.level, 'warn'));
+  });
+
+  const logger = createLogger('yt-bridge');
+  logger.debug('Main-world subtitle bridge initialized', { level: initialLevel });
 
   const REQUEST_EVENT = 'TUBELEX_REQUEST_SUBTITLES';
   const RESPONSE_EVENT = 'TUBELEX_SUBTITLES_RESPONSE';
@@ -81,6 +109,13 @@ export default defineUnlistedScript(() => {
     };
     const key = `${info.videoId}:${info.lang}:${info.kind}`;
     capturedCache.set(key, payload);
+    logger.debug('Captured passive timedtext payload', {
+      videoId: info.videoId,
+      lang: info.lang,
+      kind: info.kind || 'manual',
+      format: payload.format,
+      bytes: body.length,
+    });
 
     // Notify any waiter waiting on this videoId
     const videoWaiters = waiters.get(info.videoId);
@@ -170,18 +205,27 @@ export default defineUnlistedScript(() => {
       try {
         const resp = player?.getPlayerResponse?.();
         if (resp?.videoDetails?.videoId === targetVideoId) {
+          logger.debug('Resolved playerResponse from #movie_player', {
+            videoId: targetVideoId,
+            elapsedMs: Date.now() - start,
+          });
           return resp;
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        logger.trace('player.getPlayerResponse() threw during poll', err);
       }
       if (window.ytInitialPlayerResponse?.videoDetails?.videoId === targetVideoId) {
+        logger.debug('Resolved playerResponse from ytInitialPlayerResponse', {
+          videoId: targetVideoId,
+          elapsedMs: Date.now() - start,
+        });
         return window.ytInitialPlayerResponse;
       }
       await new Promise((r) => setTimeout(r, 250));
     }
 
     // Last resort: fetch /watch HTML page to parse ytInitialPlayerResponse
+    logger.debug('Falling back to /watch HTML fetch for playerResponse', { videoId: targetVideoId });
     try {
       const html = await origFetch(`https://www.youtube.com/watch?v=${encodeURIComponent(targetVideoId)}`, {
         credentials: 'include',
@@ -222,13 +266,17 @@ export default defineUnlistedScript(() => {
         if (end > 0) {
           const parsed = JSON.parse(slice.slice(0, end));
           if (parsed?.videoDetails?.videoId === targetVideoId) {
+            logger.debug('Resolved playerResponse from /watch HTML fallback', {
+              videoId: targetVideoId,
+            });
             return parsed;
           }
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      logger.warn('/watch HTML fallback failed for playerResponse', { videoId: targetVideoId, err });
     }
+    logger.warn('Failed to resolve playerResponse for video', { videoId: targetVideoId });
     return null;
   }
 
@@ -284,6 +332,13 @@ export default defineUnlistedScript(() => {
       });
 
       const trackList: any[] = player.getOption('captions', 'tracklist') || [];
+      logger.debug('Layer 3 silent caption trigger started', {
+        videoId,
+        wasOff,
+        trackListCount: trackList.length,
+        targetLang: targetTrack.languageCode,
+        targetKind: targetTrack.kind || 'manual',
+      });
       const matchingTrack =
         trackList.find(
           (t) =>
@@ -298,6 +353,12 @@ export default defineUnlistedScript(() => {
 
       player.setOption('captions', 'track', matchingTrack);
       const captured = await waitPromise;
+      if (!captured) {
+        logger.warn('Layer 3 silent caption trigger timed out without timedtext capture', {
+          videoId,
+          trackListCount: trackList.length,
+        });
+      }
 
       // Restore previous CC state if it was originally off
       if (wasOff) {
@@ -307,7 +368,8 @@ export default defineUnlistedScript(() => {
       }
 
       return captured;
-    } catch {
+    } catch (err) {
+      logger.warn('Layer 3 silent caption trigger failed', { videoId, err });
       return null;
     } finally {
       if (captionContainer) {
@@ -357,6 +419,12 @@ export default defineUnlistedScript(() => {
     // Layer 1: check passive captured cache first (already POToken-authenticated!)
     const cached = findCachedEnglishPayload(videoId);
     if (cached && (cached.kind === (bestTrack.kind || '') || isAutoGenerated)) {
+      logger.info('Subtitle resolved via Layer 1 (passive cache)', {
+        videoId,
+        lang: cached.lang,
+        kind: cached.kind || 'manual',
+        bytes: cached.body.length,
+      });
       return {
         ok: true,
         videoId,
@@ -379,6 +447,11 @@ export default defineUnlistedScript(() => {
       if (resp.ok && text && text.trim().startsWith('{')) {
         const parsed = JSON.parse(text);
         if (Array.isArray(parsed?.events) && parsed.events.length > 0) {
+          logger.info('Subtitle resolved via Layer 2 (direct json3)', {
+            videoId,
+            lang: bestTrack.languageCode,
+            events: parsed.events.length,
+          });
           return {
             ok: true,
             videoId,
@@ -391,13 +464,24 @@ export default defineUnlistedScript(() => {
           };
         }
       }
-    } catch {
-      // fall through to Layer 3
+      logger.debug('Layer 2 direct json3 returned empty/unusable payload', {
+        videoId,
+        status: resp.status,
+        bytes: text.length,
+      });
+    } catch (err) {
+      logger.debug('Layer 2 direct json3 threw', { videoId, err });
     }
 
     // Layer 3: silent player caption trigger (captures POToken-signed player request)
     const triggered = await trySilentPlayerCaptionTrigger(videoId, bestTrack);
     if (triggered && triggered.body.trim().length > 10) {
+      logger.info('Subtitle resolved via Layer 3 (silent player trigger)', {
+        videoId,
+        lang: triggered.lang,
+        kind: triggered.kind || 'manual',
+        bytes: triggered.body.length,
+      });
       return {
         ok: true,
         videoId,
@@ -415,6 +499,11 @@ export default defineUnlistedScript(() => {
       const resp = await origFetch(bestTrack.baseUrl, { credentials: 'include' });
       const text = await resp.text();
       if (resp.ok && text && text.includes('<text')) {
+        logger.info('Subtitle resolved via Layer 4 (plain XML)', {
+          videoId,
+          lang: bestTrack.languageCode,
+          bytes: text.length,
+        });
         return {
           ok: true,
           videoId,
@@ -426,10 +515,16 @@ export default defineUnlistedScript(() => {
           body: text,
         };
       }
-    } catch {
-      // ignore
+      logger.debug('Layer 4 XML fetch returned empty/unusable payload', {
+        videoId,
+        status: resp.status,
+        bytes: text.length,
+      });
+    } catch (err) {
+      logger.debug('Layer 4 XML fetch threw', { videoId, err });
     }
 
+    logger.warn('All 4 subtitle extraction layers failed', { videoId });
     return {
       ok: false,
       reason: 'FETCH_FAILED',

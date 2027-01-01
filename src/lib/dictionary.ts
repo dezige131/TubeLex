@@ -5,6 +5,7 @@ import {
   TAG_BITS,
   WORDLIST_EXCLUDE_OPTIONS,
 } from './constants';
+import { createLogger } from './logger';
 import type {
   CaptionCue,
   CompactDictPayload,
@@ -405,6 +406,7 @@ export function sortVocabItems(items: VideoVocabItem[], sortMode: SortMode): Vid
 }
 
 let cachedEnginePromise: Promise<DictionaryEngine> | null = null;
+const logger = createLogger('dict');
 
 /**
  * Load and decompress bundled ecdict.compact.json.gz once per runtime context.
@@ -413,6 +415,7 @@ export function loadDictionaryEngine(): Promise<DictionaryEngine> {
   if (cachedEnginePromise) return cachedEnginePromise;
 
   cachedEnginePromise = (async () => {
+    const start = performance.now();
     const url = browser.runtime.getURL('/data/ecdict.compact.json.gz');
     const resp = await fetch(url);
     if (!resp.ok || !resp.body) {
@@ -422,9 +425,15 @@ export function loadDictionaryEngine(): Promise<DictionaryEngine> {
     const decompressedStream = resp.body.pipeThrough(ds);
     const text = await new Response(decompressedStream).text();
     const payload = JSON.parse(text) as CompactDictPayload;
+    logger.info('Loaded bundled offline dictionary', {
+      wordCount: payload.stats.wordCount,
+      lemmaCount: payload.stats.lemmaCount,
+      elapsedMs: Math.round(performance.now() - start),
+    });
     return new DictionaryEngine(payload);
   })().catch((err) => {
     cachedEnginePromise = null;
+    logger.error('Failed to load offline dictionary', err);
     throw err;
   });
 

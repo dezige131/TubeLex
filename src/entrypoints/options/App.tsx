@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -21,11 +22,13 @@ import {
   Move,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Sliders,
   Sparkles,
   Sun,
+  Terminal,
   Trash2,
   Unlock,
   Upload,
@@ -34,6 +37,7 @@ import {
 } from 'lucide-react';
 import { AppearanceCustomizer } from '../../components/AppearanceCustomizer';
 import { ExamTagBadges } from '../../components/Badge';
+import { SelectField } from '../../components/ui/SelectField';
 import { WordbookReview } from '../../components/WordbookReview';
 import { testAIConnection } from '../../lib/ai';
 import { playPronunciation } from '../../lib/audio';
@@ -42,6 +46,7 @@ import {
   EXAM_WORDLIST_OPTIONS,
   isExcludeShadowingTargets,
   LEVEL_PRESET_OPTIONS,
+  LOG_LEVEL_OPTIONS,
   WORDLIST_EXCLUDE_OPTIONS,
 } from '../../lib/constants';
 import {
@@ -49,6 +54,12 @@ import {
   resolveSystemDarkTheme,
   splitHighlightedSentence,
 } from '../../lib/format';
+import {
+  clearDiagnosticLogs,
+  getDiagnosticLogs,
+  initExtensionLogging,
+} from '../../lib/log-store';
+import { formatDiagnosticReport } from '../../lib/logger';
 import {
   addKnownWords,
   clearAICache,
@@ -67,7 +78,9 @@ import {
 } from '../../lib/storage';
 import type {
   BackupPayload,
+  DiagnosticLogEntry,
   ExamTag,
+  LogLevel,
   SavedWordRecord,
   ThemePreference,
   UserSettings,
@@ -134,12 +147,24 @@ export default function OptionsApp() {
   const [showApiKey, setShowApiKey] = useState(false);
   const [aiTesting, setAiTesting] = useState(false);
   const [aiStatusMsg, setAiStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [diagLogs, setDiagLogs] = useState<DiagnosticLogEntry[]>([]);
+  const [diagLoading, setDiagLoading] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 3200);
+  };
+
+  const refreshDiagLogs = async () => {
+    setDiagLoading(true);
+    try {
+      const entries = await getDiagnosticLogs();
+      setDiagLogs(entries);
+    } finally {
+      setDiagLoading(false);
+    }
   };
 
   const reloadAll = async () => {
@@ -156,8 +181,15 @@ export default function OptionsApp() {
   };
 
   useEffect(() => {
+    void initExtensionLogging('options');
     void reloadAll();
   }, []);
+
+  useEffect(() => {
+    if (tab === 'backup') {
+      void refreshDiagLogs();
+    }
+  }, [tab]);
 
   useEffect(() => {
     setIsDark(resolveSystemDarkTheme(settings.theme));
@@ -428,7 +460,7 @@ export default function OptionsApp() {
     { id: 'settings', label: '筛选与显示', icon: Sliders },
     { id: 'appearance', label: '外观样式', icon: Palette },
     { id: 'ai', label: 'AI 语境精析', icon: Sparkles },
-    { id: 'backup', label: '备份与导出', icon: Database },
+    { id: 'backup', label: '备份与诊断', icon: Database },
   ];
 
   return (
@@ -1873,6 +1905,144 @@ export default function OptionsApp() {
                         选择 JSON 文件恢复
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                {/* Leveled Logging & Diagnostic Export */}
+                <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <Terminal className="w-4 h-4 text-slate-600 dark:text-zinc-300" />
+                      <h3 className="text-[15px] font-bold">分级日志与诊断</h3>
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                        {diagLogs.length} 条
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[12.5px] font-semibold text-slate-600 dark:text-zinc-300 shrink-0">
+                        日志等级
+                      </span>
+                      <SelectField
+                        value={settings.logLevel}
+                        options={LOG_LEVEL_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                        onValueChange={(v) =>
+                          void patchSettings(
+                            { logLevel: v as LogLevel },
+                            `已切换日志等级为 ${v.toUpperCase()}`,
+                          )
+                        }
+                        ariaLabel="选择日志等级"
+                        className="min-w-[168px]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-black/30 max-h-[260px] overflow-y-auto p-3 font-mono text-[11.5px] leading-relaxed">
+                    {diagLogs.length === 0 ? (
+                      <div className="py-6 text-center text-slate-400 dark:text-zinc-500">
+                        暂无记录（可在上方调高日志等级至「信息 / 调试」后刷新视频页排查问题）
+                      </div>
+                    ) : (
+                      <div className="space-y-1">
+                        {diagLogs
+                          .slice()
+                          .reverse()
+                          .map((entry, idx) => (
+                            <div
+                              key={`${entry.ts}-${idx}`}
+                              className="flex items-baseline gap-2 break-all text-slate-700 dark:text-zinc-300"
+                            >
+                              <span className="shrink-0 text-[10.5px] text-slate-400 dark:text-zinc-500">
+                                {new Date(entry.ts).toTimeString().slice(0, 8)}
+                              </span>
+                              <span
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase leading-none ${
+                                  entry.level === 'error'
+                                    ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                                    : entry.level === 'warn'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                      : 'bg-slate-200/80 text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300'
+                                }`}
+                              >
+                                {entry.level}
+                              </span>
+                              <span className="shrink-0 text-slate-500 dark:text-zinc-400">
+                                [{entry.context}:{entry.module}]
+                              </span>
+                              <span>{entry.message}</span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={diagLoading}
+                      onClick={() => void refreshDiagLogs()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium bg-slate-100 hover:bg-slate-200/80 text-slate-700 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] dark:text-zinc-200 disabled:opacity-50 transition-colors"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${diagLoading ? 'animate-spin' : ''}`} />
+                      刷新
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const latest = await getDiagnosticLogs();
+                        setDiagLogs(latest);
+                        const report = formatDiagnosticReport(latest, {
+                          version: browser.runtime.getManifest().version,
+                          logLevel: settings.logLevel,
+                          userAgent: navigator.userAgent,
+                        });
+                        try {
+                          await navigator.clipboard.writeText(report);
+                          showToast(`已复制 ${latest.length} 条诊断日志（已自动脱敏）`);
+                        } catch {
+                          showToast('复制失败，请使用下载日志按钮');
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      复制诊断日志
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const latest = await getDiagnosticLogs();
+                        setDiagLogs(latest);
+                        const report = formatDiagnosticReport(latest, {
+                          version: browser.runtime.getManifest().version,
+                          logLevel: settings.logLevel,
+                          userAgent: navigator.userAgent,
+                        });
+                        downloadTextFile(
+                          `tubelex-diagnostics-${new Date().toISOString().slice(0, 10)}.log`,
+                          report,
+                        );
+                        showToast('已下载诊断日志文件');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium border border-slate-300 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      下载 .log
+                    </button>
+                    <button
+                      type="button"
+                      disabled={diagLogs.length === 0}
+                      onClick={async () => {
+                        await clearDiagnosticLogs();
+                        setDiagLogs([]);
+                        showToast('已清空诊断日志');
+                      }}
+                      className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-400 dark:hover:text-rose-400 dark:hover:bg-rose-500/15 disabled:opacity-40 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      清空日志
+                    </button>
                   </div>
                 </div>
               </div>

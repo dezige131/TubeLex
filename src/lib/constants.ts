@@ -1,10 +1,23 @@
 import type {
   ExamTag,
   LevelPreset,
+  LogLevel,
   OverlayAppearanceSettings,
   UserSettings,
   WordlistExcludeLevel,
 } from './types';
+
+export const LOG_LEVEL_OPTIONS: ReadonlyArray<{
+  value: LogLevel;
+  label: string;
+}> = [
+  { value: 'silent', label: '关闭（Silent）' },
+  { value: 'error', label: '仅错误（Error）' },
+  { value: 'warn', label: '告警（Warn · 默认）' },
+  { value: 'info', label: '信息（Info）' },
+  { value: 'debug', label: '调试（Debug）' },
+  { value: 'trace', label: '详细追踪（Trace）' },
+];
 
 export const TAG_BITS: Record<ExamTag, number> = {
   zk: 1 << 0,
@@ -239,6 +252,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
     apiKey: '',
     model: 'gpt-4o-mini',
   },
+  logLevel: 'warn',
 };
 
 export const STORAGE_KEYS = {
@@ -246,6 +260,7 @@ export const STORAGE_KEYS = {
   KNOWN_WORDS: 'tubelex_known_words_v1',
   SAVED_WORDS: 'tubelex_saved_words_v1',
   AI_CACHE: 'tubelex_ai_cache_v1',
+  DIAG_LOGS: 'tubelex_diag_logs_v1',
 } as const;
 
 export function decodeTagMask(tagMask: number): ExamTag[] {

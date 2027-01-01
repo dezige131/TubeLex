@@ -1,6 +1,8 @@
 import { browser } from 'wxt/browser';
+import { createLogger } from './logger';
 import type { AccentType } from './types';
 
+const logger = createLogger('audio');
 const blobUrlCache = new Map<string, string>();
 let activeAudio: HTMLAudioElement | null = null;
 
@@ -79,8 +81,8 @@ export async function playPronunciation(word: string, accent: AccentType = 'us')
         }
         blobUrlCache.set(cacheKey, blobUrl);
       }
-    } catch {
-      // Fallback to TTS below
+    } catch (err) {
+      logger.debug('Background audio proxy failed, falling back to TTS', { word: cleanWord, err });
     }
   }
 
@@ -90,8 +92,8 @@ export async function playPronunciation(word: string, accent: AccentType = 'us')
       activeAudio = audio;
       await audio.play();
       return;
-    } catch {
-      // Fallback to TTS below
+    } catch (err) {
+      logger.debug('Audio playback blocked/failed, falling back to TTS', { word: cleanWord, err });
     }
   }
 
