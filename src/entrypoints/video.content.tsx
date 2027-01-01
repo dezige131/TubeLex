@@ -4,11 +4,12 @@ import { browser } from 'wxt/browser';
 import { FloatingStrip } from '../components/FloatingStrip';
 import { InlineSubtitleOverlay } from '../components/InlineSubtitleOverlay';
 import { SidebarPanel, type PanelStatus } from '../components/SidebarPanel';
-import { explainWordsWithAI } from '../lib/ai';
+import { contextKey, explainWordsWithAI, lookupAIExplanation } from '../lib/ai';
 import { DEFAULT_SETTINGS } from '../lib/constants';
 import { DictionaryEngine, loadDictionaryEngine } from '../lib/dictionary';
 import { resolvePageDarkTheme } from '../lib/format';
 import { findActiveCue } from '../lib/inline-subtitle';
+import { logExposure } from '../lib/learning';
 import { ingestDiagnosticLogEntry, initExtensionLogging } from '../lib/log-store';
 import {
   createLogger,
@@ -16,6 +17,7 @@ import {
   LOG_LEVEL_DATA_ATTR,
   LOG_LEVEL_SYNC_EVENT,
 } from '../lib/logger';
+import { after, ClipPlayer, filterSignature, type Clip } from '../lib/playback';
 import {
   addKnownWords,
   getKnownWords,
@@ -60,6 +62,8 @@ interface AppState {
   dictEngine: DictionaryEngine | null;
   items: VideoVocabItem[];
   timeline: WordOccurrence[];
+  allTimeline: WordOccurrence[];
+  watched: Set<string>;
   currentTimeMs: number;
   isPlaying: boolean;
   isAdPlaying: boolean;
@@ -87,6 +91,9 @@ class TubeLexStore {
   private pausedByHover = false;
   private videoEl: HTMLVideoElement | null = null;
   private lastTimeEmit = 0;
+  private lastPlayed = -1;
+  private clipPlayer = new ClipPlayer();
+  private clipRequest?: Clip;
   private lastInlineCueId: number | null = null;
   private inlineSyncTimer: number | null = null;
   private adResumeTimer: number | null = null;
@@ -95,6 +102,9 @@ class TubeLexStore {
   private observedPlayerEl: Element | null = null;
   private themeObserver: MutationObserver | null = null;
   private unsubPassiveCapture: (() => void) | null = null;
+  private clipMessageListener:
+    | ((msg: unknown, sender: unknown, respond: (res?: unknown) => void) => boolean)
+    | null = null;
 
   constructor(private readonly site: VideoSite) {
     this.state = {
@@ -104,6 +114,8 @@ class TubeLexStore {
       dictEngine: null,
       items: [],
       timeline: [],
+      allTimeline: [],
+      watched: new Set(),
       currentTimeMs: 0,
       isPlaying: false,
       isAdPlaying: false,
@@ -224,6 +236,8 @@ class TubeLexStore {
     if (adPlaying && !wasAdPlaying) {
       this.clearAdResumeTimer();
       this.pausedByHover = false;
+      this.lastPlayed = -1;
+      this.clipPlayer.stop();
     }
 
     if (visible !== this.state.controlsVisible || adPlaying !== wasAdPlaying) {
@@ -289,6 +303,9 @@ class TubeLexStore {
       this.inlineSyncTimer = null;
     }
     this.clearAdResumeTimer();
+    this.clipPlayer.stop();
+    this.clipRequest = undefined;
+    this.lastPlayed = -1;
     this.controlsObserver?.disconnect();
     this.controlsObserver = null;
     this.observedPlayerEl = null;
@@ -301,7 +318,19 @@ class TubeLexStore {
     this.themeObserver = null;
     this.unsubPassiveCapture?.();
     this.unsubPassiveCapture = null;
+    if (this.clipMessageListener) {
+      browser.runtime.onMessage.removeListener(this.clipMessageListener);
+      this.clipMessageListener = null;
+    }
   }
+
+  private startPendingClip = () => {
+    if (!this.clipRequest || !this.videoEl || !this.videoEl.readyState || this.state.isAdPlaying) {
+      return;
+    }
+    this.clipPlayer.start(this.videoEl, this.clipRequest);
+    this.clipRequest = undefined;
+  };
 
   async init() {
     const [settings, knownWords, savedWords] = await Promise.all([
@@ -343,16 +372,43 @@ class TubeLexStore {
         }
       }) ?? null;
 
+    // Allow options review page to trigger in-tab sentence clip playback
+    this.clipMessageListener = (msg: unknown, _sender: unknown, respond: (res?: unknown) => void) => {
+      const data = msg as ({ type?: string; videoId?: string } & Partial<Clip>) | undefined;
+      if (
+        data?.type !== 'TUBELEX_PLAY_CLIP' ||
+        data.videoId !== this.state.videoId ||
+        !this.videoEl ||
+        typeof data.startMs !== 'number' ||
+        typeof data.endMs !== 'number'
+      ) {
+        return false;
+      }
+      this.clipRequest = {
+        startMs: data.startMs,
+        endMs: data.endMs,
+        rate: data.rate ?? 1,
+        repeat: data.repeat ?? 1,
+      };
+      this.startPendingClip();
+      respond({ ok: true });
+      return false;
+    };
+    browser.runtime.onMessage.addListener(this.clipMessageListener);
+
     // Sync cross-tab storage updates (e.g. from Options/Popup)
     onStorageChanges({
       onSettings: (nextSettings) => {
+        const prevSettings = this.state.settings;
         this.setState({
           settings: nextSettings,
           isDark: resolvePageDarkTheme(nextSettings.theme),
           positioningMode:
             nextSettings.playerOverlayMode === 'floating' ? this.state.positioningMode : false,
         });
-        this.recomputeVocabulary();
+        if (filterSignature(prevSettings) !== filterSignature(nextSettings)) {
+          this.recomputeVocabulary();
+        }
       },
       onKnownWords: (nextKnown) => {
         this.setState({ knownWords: nextKnown });
@@ -370,6 +426,8 @@ class TubeLexStore {
   attachVideoElement(video: HTMLVideoElement | null) {
     if (this.videoEl === video) return;
     if (this.videoEl) {
+      this.clipPlayer.stop();
+      this.videoEl.removeEventListener('loadedmetadata', this.startPendingClip);
       this.videoEl.removeEventListener('timeupdate', this.handleTimeUpdate);
       this.videoEl.removeEventListener('seeked', this.handleSeeked);
       this.videoEl.removeEventListener('play', this.handlePlayState);
@@ -378,10 +436,12 @@ class TubeLexStore {
     this.pausedByHover = false;
     this.videoEl = video;
     if (video) {
+      video.addEventListener('loadedmetadata', this.startPendingClip);
       video.addEventListener('timeupdate', this.handleTimeUpdate);
       video.addEventListener('seeked', this.handleSeeked);
       video.addEventListener('play', this.handlePlayState);
       video.addEventListener('pause', this.handlePlayState);
+      this.startPendingClip();
       this.setState({
         ...(this.state.isAdPlaying ? {} : { currentTimeMs: Math.round(video.currentTime * 1000) }),
         isPlaying: !video.paused && !video.ended,
@@ -395,8 +455,32 @@ class TubeLexStore {
     const now = performance.now();
     if (now - this.lastTimeEmit < 160) return;
     this.lastTimeEmit = now;
+    this.startPendingClip();
+
+    const t = Math.round(video.currentTime * 1000);
+    const { videoId, watched, allTimeline } = this.state;
+    if (!video.seeking && !video.paused && videoId && allTimeline.length > 0) {
+      const previous =
+        this.lastPlayed >= 0 && t >= this.lastPlayed && t - this.lastPlayed < 3000
+          ? this.lastPlayed
+          : Math.max(-1, t - 500);
+      const batch = new Set<string>();
+      for (let i = after(allTimeline, previous); i < allTimeline.length && allTimeline[i]!.startMs <= t; i++) {
+        const lemma = allTimeline[i]!.lemma;
+        if (!watched.has(lemma)) batch.add(lemma);
+      }
+      if (batch.size > 0) {
+        const nextWatched = new Set([...watched, ...batch]);
+        this.state = { ...this.state, watched: nextWatched };
+        void logExposure(videoId, [...batch]).catch((err) => {
+          logger.debug('Failed to record passive exposures', { videoId, err });
+        });
+      }
+      this.lastPlayed = t;
+    }
+
     this.setState({
-      currentTimeMs: Math.round(video.currentTime * 1000),
+      currentTimeMs: t,
       isPlaying: !video.paused && !video.ended,
     });
   };
@@ -404,6 +488,7 @@ class TubeLexStore {
   private handleSeeked = () => {
     const video = this.videoEl;
     if (!video || this.state.isAdPlaying) return;
+    this.lastPlayed = -1;
     this.lastInlineCueId = null;
     this.setState({
       currentTimeMs: Math.round(video.currentTime * 1000),
@@ -452,6 +537,17 @@ class TubeLexStore {
     }
     this.pausedByHover = false;
     this.lastInlineCueId = null;
+    this.lastPlayed = -1;
+    this.clipPlayer.stop();
+    const clip = location.hash
+      .match(/^#tubelex=([\d.,-]+)$/)?.[1]
+      ?.split(',')
+      .map(Number);
+    this.clipRequest =
+      clip && clip.length === 4
+        ? { startMs: clip[0]!, endMs: clip[1]!, rate: clip[2]!, repeat: clip[3]! }
+        : undefined;
+    this.startPendingClip();
 
     this.setState({
       videoId,
@@ -460,6 +556,8 @@ class TubeLexStore {
       track: null,
       items: [],
       timeline: [],
+      allTimeline: [],
+      watched: new Set(),
       aiMap: {},
       aiNotice: null,
       aiBatchLoading: false,
@@ -575,7 +673,7 @@ class TubeLexStore {
     const { track, settings, knownWords, aiMap } = this.state;
     if (!track || !this.dictEngine) return;
 
-    const { items, timeline } = this.dictEngine.extractVocabulary(
+    const { items, timeline, allTimeline } = this.dictEngine.extractVocabulary(
       track.cues,
       settings,
       knownWords,
@@ -583,16 +681,22 @@ class TubeLexStore {
 
     const enriched = items.map((item) => ({
       ...item,
-      aiExplanation: aiMap[item.lemma],
+      aiExplanation: lookupAIExplanation(aiMap, {
+        lemma: item.lemma,
+        surface: item.sampleSurface,
+        sentence: item.sampleSentence,
+      }),
     }));
 
     this.setState({
       items: enriched,
       timeline,
+      allTimeline,
     });
   }
 
   updateUserSettings = async (patch: Partial<UserSettings>) => {
+    const prev = this.state.settings;
     const next = await updateSettings(patch);
     this.setState({
       settings: next,
@@ -600,7 +704,9 @@ class TubeLexStore {
       positioningMode:
         next.playerOverlayMode === 'floating' ? this.state.positioningMode : false,
     });
-    this.recomputeVocabulary();
+    if (filterSignature(prev) !== filterSignature(next)) {
+      this.recomputeVocabulary();
+    }
   };
 
   updateFloatingPosition = (pos: FloatingPosition) => {
@@ -639,7 +745,15 @@ class TubeLexStore {
         videoTitle: track.videoTitle,
         sentence: m.sentence,
         timestampSec: Math.floor(m.startMs / 1000),
-        aiMeaning: aiMap[m.lemma]?.meaning,
+        surface: m.surface,
+        spans: m.spans,
+        cueStartMs: m.cueStartMs,
+        cueEndMs: m.cueEndMs,
+        aiMeaning: lookupAIExplanation(aiMap, {
+          lemma: m.lemma,
+          surface: m.surface || m.lemma,
+          sentence: m.sentence,
+        })?.meaning,
       })),
     );
 
@@ -653,16 +767,26 @@ class TubeLexStore {
 
   toggleSaveWord = async (item: VideoVocabItem, occ?: WordOccurrence) => {
     const { track } = this.state;
+    const source = occ ?? item.occurrences[0];
+    const sentence = source?.sentence || item.sampleSentence;
+    const surface = source?.surface || item.sampleSurface;
+    const aiMeaning =
+      lookupAIExplanation(this.state.aiMap, { lemma: item.lemma, surface, sentence })?.meaning ??
+      item.aiExplanation?.meaning;
     const { list } = await toggleSavedWord({
+      surface: source?.surface,
+      spans: source?.spans,
+      cueStartMs: source?.cueStartMs,
+      cueEndMs: source?.cueEndMs,
       lemma: item.lemma,
       phonetic: item.entry.phonetic,
       translation: item.entry.translation,
-      aiMeaning: item.aiExplanation?.meaning,
+      aiMeaning,
       tags: item.entry.tags,
-      sentence: occ?.sentence || item.sampleSentence,
+      sentence,
       videoId: track?.videoId || this.state.videoId || '',
       videoTitle: track?.videoTitle || document.title,
-      timestampSec: Math.floor((occ?.startMs ?? item.firstStartMs) / 1000),
+      timestampSec: Math.floor((source?.startMs ?? item.firstStartMs) / 1000),
       savedAt: Date.now(),
     });
     this.setState({
@@ -678,22 +802,20 @@ class TubeLexStore {
 
     // Limit single batch click to top 60 words to protect token cost
     const targetItems = items.slice(0, 60);
+    const sources = targetItems.map((it) => ({
+      lemma: it.lemma,
+      surface: it.sampleSurface,
+      sentence: it.sampleSentence,
+      fallbackMeaning: it.entry.translation,
+    }));
     this.setState({ aiBatchLoading: true, aiNotice: null });
     try {
-      const merged = await explainWordsWithAI(
-        videoId,
-        targetItems.map((it) => ({
-          lemma: it.lemma,
-          surface: it.sampleSurface,
-          sentence: it.sampleSentence,
-          fallbackMeaning: it.entry.translation,
-        })),
-        settings.ai,
-      );
+      const merged = await explainWordsWithAI(videoId, sources, settings.ai);
       if (token !== this.activeLoadToken) return;
+      const resolvedCount = sources.filter((src) => Boolean(merged[contextKey(src)])).length;
       this.setState({
         aiMap: merged,
-        aiNotice: `已完成 ${Object.keys(merged).length} 个生词的语境精析并缓存到本地`,
+        aiNotice: `已完成 ${resolvedCount} / ${sources.length} 条原句语境精析并缓存到本地`,
       });
       this.recomputeVocabulary();
       if (this.state.track) void this.syncSavedWordEncounters(this.state.track, merged);
@@ -708,7 +830,7 @@ class TubeLexStore {
     }
   };
 
-  explainSingleWithAI = async (item: VideoVocabItem) => {
+  explainSingleWithAI = async (item: VideoVocabItem, occ?: WordOccurrence) => {
     const token = this.activeLoadToken;
     const { videoId, settings } = this.state;
     if (!videoId) return;
@@ -719,8 +841,8 @@ class TubeLexStore {
         [
           {
             lemma: item.lemma,
-            surface: item.sampleSurface,
-            sentence: item.sampleSentence,
+            surface: occ?.surface ?? item.sampleSurface,
+            sentence: occ?.sentence ?? item.sampleSentence,
             fallbackMeaning: item.entry.translation,
           },
         ],
@@ -769,6 +891,7 @@ const SidebarApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
       settings={s.settings}
       isDark={s.isDark}
       savedLemmas={s.savedLemmas}
+      aiMap={s.aiMap}
       aiBatchLoading={s.aiBatchLoading}
       aiSingleLoadingLemma={s.aiSingleLoadingLemma}
       aiNotice={s.aiNotice}
@@ -824,6 +947,7 @@ const PlayerOverlayApp: React.FC<{ store: TubeLexStore }> = ({ store }) => {
       settings={s.settings}
       isDark={s.isDark}
       savedLemmas={s.savedLemmas}
+      aiMap={s.aiMap}
       positioningMode={s.positioningMode}
       onExitPositioningMode={() => store.setPositioningMode(false)}
       onMarkKnown={store.markKnown}

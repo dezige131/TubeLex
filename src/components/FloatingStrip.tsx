@@ -11,10 +11,12 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { lookupAIExplanation } from '../lib/ai';
 import { resolveFloatingCardVisuals } from '../lib/appearance';
 import { playPronunciation } from '../lib/audio';
 import { DEFAULT_SETTINGS } from '../lib/constants';
 import type {
+  AIWordExplanation,
   FloatingPosition,
   UserSettings,
   VideoVocabItem,
@@ -30,6 +32,7 @@ interface FloatingStripProps {
   settings: UserSettings;
   isDark: boolean;
   savedLemmas: Set<string>;
+  aiMap?: Record<string, AIWordExplanation>;
   positioningMode: boolean;
   onExitPositioningMode: () => void;
   onMarkKnown: (lemma: string) => void;
@@ -91,6 +94,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
   settings,
   isDark,
   savedLemmas,
+  aiMap,
   positioningMode,
   onExitPositioningMode,
   onMarkKnown,
@@ -108,8 +112,35 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const triggeredIdsRef = useRef<Set<string>>(new Set());
+  const recentShownRef = useRef<Map<string, number>>(new Map());
   const lastTickRef = useRef<number>(Date.now());
   const prevTimeMsRef = useRef<number>(0);
+
+  // Delayed auto-pause on hover (prevents accidental pause when cursor merely sweeps across cards)
+  useEffect(() => {
+    if (!isHovered || positioningMode || !settings.autoPauseOnHover) return;
+    let paused = false;
+    const pause = () => {
+      paused = true;
+      onHoverPauseChange(true);
+    };
+    let timer: number | undefined;
+    if (settings.hoverPauseDelayMs <= 0) {
+      pause();
+    } else {
+      timer = window.setTimeout(pause, settings.hoverPauseDelayMs);
+    }
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (paused) onHoverPauseChange(false);
+    };
+  }, [
+    isHovered,
+    positioningMode,
+    settings.autoPauseOnHover,
+    settings.hoverPauseDelayMs,
+    onHoverPauseChange,
+  ]);
 
   const cardVisuals = useMemo(
     () => resolveFloatingCardVisuals(settings.appearance.floatingCard, isDark),
@@ -127,18 +158,21 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
     setCards((prev) => prev.filter((c) => itemByLemma.has(c.lemma)));
   }, [itemByLemma]);
 
-  // Reset queue cleanly on seek or video/timeline reset
+  // Reset queue & cooldowns cleanly on seek or video/timeline reset
   useEffect(() => {
     triggeredIdsRef.current.clear();
+    recentShownRef.current.clear();
     const now = Date.now();
-    const windowStart = Math.max(0, currentTimeMs - 1200);
-    const windowEnd = currentTimeMs + 450;
+    const targetTimeMs = currentTimeMs + settings.leadMs;
+    const windowStart = Math.max(0, targetTimeMs - 1200);
+    const windowEnd = targetTimeMs + 50;
     const seeded: ActiveFloatingCard[] = [];
     for (const occ of timeline) {
       if (occ.startMs >= windowStart && occ.startMs <= windowEnd && itemByLemma.has(occ.lemma)) {
         triggeredIdsRef.current.add(occ.id);
         const dur = Math.max(settings.floatingLingerMs, occ.endMs - occ.startMs + 1200);
         if (!seeded.some((s) => s.lemma === occ.lemma)) {
+          recentShownRef.current.set(occ.lemma, currentTimeMs);
           seeded.push({
             key: `${occ.id}_${now}`,
             occ,
@@ -161,21 +195,34 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
     const prevTime = prevTimeMsRef.current;
     if (Math.abs(currentTimeMs - prevTime) > 4000) {
       triggeredIdsRef.current.clear();
+      recentShownRef.current.clear();
     }
     prevTimeMsRef.current = currentTimeMs;
 
-    const leadMs = 420;
+    const targetTimeMs = currentTimeMs + settings.leadMs;
+    const cooldownMs = Math.max(0, settings.cooldownSec) * 1000;
     const newlyReached: WordOccurrence[] = [];
 
     for (const occ of timeline) {
-      if (occ.startMs > currentTimeMs + leadMs) break;
+      if (occ.startMs > targetTimeMs) break;
       if (triggeredIdsRef.current.has(occ.id)) continue;
-      if (currentTimeMs - occ.startMs <= 2500 && itemByLemma.has(occ.lemma)) {
-        triggeredIdsRef.current.add(occ.id);
-        newlyReached.push(occ);
-      } else if (currentTimeMs - occ.startMs > 2500) {
-        triggeredIdsRef.current.add(occ.id);
+      triggeredIdsRef.current.add(occ.id);
+
+      if (targetTimeMs - occ.startMs > 2500 || !itemByLemma.has(occ.lemma)) {
+        continue;
       }
+      if (cooldownMs > 0) {
+        const lastShownMs = recentShownRef.current.get(occ.lemma);
+        if (
+          lastShownMs !== undefined &&
+          currentTimeMs >= lastShownMs &&
+          currentTimeMs - lastShownMs < cooldownMs
+        ) {
+          continue;
+        }
+      }
+      recentShownRef.current.set(occ.lemma, currentTimeMs);
+      newlyReached.push(occ);
     }
 
     if (newlyReached.length > 0) {
@@ -209,6 +256,8 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
     settings.floatingEnabled,
     settings.floatingLingerMs,
     settings.floatingMaxCards,
+    settings.leadMs,
+    settings.cooldownSec,
   ]);
 
   // Smooth countdown expiration loop (pauses when hovered, dragging, positioning, or video paused)
@@ -351,14 +400,8 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
         onClick={swallowPlayerEvent}
         onMouseDown={swallowPlayerEvent}
         onDoubleClick={swallowPlayerEvent}
-        onMouseEnter={() => {
-          setIsHovered(true);
-          if (!positioningMode) onHoverPauseChange(true);
-        }}
-        onMouseLeave={() => {
-          setIsHovered(false);
-          if (!positioningMode) onHoverPauseChange(false);
-        }}
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
         style={{
           left: `${pos.xPct}%`,
           bottom: `${pos.yPct}%`,
@@ -551,7 +594,13 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                   const item = itemByLemma.get(card.lemma);
                   if (!item) return null;
                   const isSaved = savedLemmas.has(item.lemma);
-                  const primaryMeaning = item.aiExplanation?.meaning || item.entry.translation;
+                  const explanation =
+                    lookupAIExplanation(aiMap, {
+                      lemma: item.lemma,
+                      surface: card.occ.surface,
+                      sentence: card.occ.sentence,
+                    }) ?? item.aiExplanation;
+                  const primaryMeaning = explanation?.meaning || item.entry.translation;
 
                   return (
                     <div
@@ -651,7 +700,7 @@ export const FloatingStrip: React.FC<FloatingStripProps> = ({
                         }}
                         className="mt-0.5 flex items-center gap-1 leading-snug line-clamp-2"
                       >
-                        {item.aiExplanation && (
+                        {explanation && (
                           <Sparkles
                             style={{ color: cardVisuals.accentColor }}
                             className="w-3 h-3 shrink-0"

@@ -89,7 +89,7 @@ export default defineUnlistedScript(() => {
       const lang = (u.searchParams.get('lang') || '').toLowerCase();
       const kind = (u.searchParams.get('kind') || '').toLowerCase();
       const fmt = (u.searchParams.get('fmt') || '').toLowerCase();
-      if (!videoId || !lang) return null;
+      if (!videoId || !lang.startsWith('en') || u.searchParams.get('tlang')) return null;
       return { videoId, lang, kind, fmt };
     } catch {
       return null;
@@ -101,6 +101,11 @@ export default defineUnlistedScript(() => {
     const info = parseTimedTextUrl(urlStr);
     if (!info) return;
     const isJson = body.trim().startsWith('{');
+    if (!isJson && !body.includes('<text')) return;
+    if (isJson) {
+      try { if (!JSON.parse(body)?.events?.some((e: any) => e.segs?.length)) return; }
+      catch { return; }
+    }
     const payload: CapturedTrackPayload = {
       videoId: info.videoId,
       lang: info.lang,
@@ -110,7 +115,9 @@ export default defineUnlistedScript(() => {
       capturedAt: Date.now(),
     };
     const key = `${info.videoId}:${info.lang}:${info.kind}`;
+    capturedCache.delete(key);
     capturedCache.set(key, payload);
+    if (capturedCache.size > 6) capturedCache.delete(capturedCache.keys().next().value!);
     logger.debug('Captured passive timedtext payload', {
       videoId: info.videoId,
       lang: info.lang,
@@ -128,7 +135,7 @@ export default defineUnlistedScript(() => {
       }
       window.dispatchEvent(
         new CustomEvent(YT_SUBTITLES_CAPTURED_EVENT, {
-          detail: { videoId: info.videoId, lang: info.lang, kind: info.kind },
+          detail: JSON.stringify({ videoId: info.videoId, lang: info.lang, kind: info.kind }),
         }),
       );
     }
@@ -310,7 +317,14 @@ export default defineUnlistedScript(() => {
     targetTrack: CaptionTrackMeta,
   ): Promise<CapturedTrackPayload | null> {
     const player = getPlayerElement();
-    if (!player?.setOption || !player?.getOption || isYouTubeAdPlaying(player)) return null;
+    if (
+      !player?.setOption ||
+      !player?.getOption ||
+      isYouTubeAdPlaying(player) ||
+      new URL(location.href).searchParams.get('v') !== videoId
+    ) {
+      return null;
+    }
 
     const captionContainer = player.querySelector('.ytp-caption-window-container') as HTMLElement | null;
     const prevVisibility = captionContainer?.style.visibility ?? '';
@@ -345,10 +359,9 @@ export default defineUnlistedScript(() => {
         const timer = setTimeout(() => {
           const list = waiters.get(videoId);
           if (list) {
-            waiters.set(
-              videoId,
-              list.filter((fn) => fn !== onHit),
-            );
+            const remaining = list.filter(fn => fn !== onHit);
+            if (remaining.length) waiters.set(videoId, remaining);
+            else waiters.delete(videoId);
           }
           resolve(null);
         }, 3500);
@@ -389,11 +402,21 @@ export default defineUnlistedScript(() => {
         });
       }
 
-      // Restore previous CC state if it was originally off (skip touching player if an ad took over)
+      // Restore previous CC state if it was originally off (skip touching player if an ad or new video took over)
       if (!isYouTubeAdPlaying(player)) {
+        if (player.getVideoData?.()?.video_id && player.getVideoData().video_id !== videoId) {
+          return null;
+        }
+        const current = player.getOption('captions', 'track');
+        if (current?.languageCode !== matchingTrack.languageCode) return captured;
         if (wasOff) {
           player.setOption('captions', 'track', {});
-        } else if (prevTrack?.languageCode && prevTrack.languageCode !== matchingTrack.languageCode) {
+        } else if (
+          prevTrack?.languageCode &&
+          (prevTrack.languageCode !== matchingTrack.languageCode ||
+            prevTrack.kind !== matchingTrack.kind ||
+            prevTrack.translationLanguage)
+        ) {
           player.setOption('captions', 'track', prevTrack);
         }
       }
@@ -478,7 +501,7 @@ export default defineUnlistedScript(() => {
       }
       return {
         ok: false,
-        reason: 'NO_ENGLISH_CAPTIONS',
+        reason: playerResponse ? 'NO_ENGLISH_CAPTIONS' : 'FETCH_FAILED',
         videoId,
         videoTitle,
       };
@@ -508,6 +531,7 @@ export default defineUnlistedScript(() => {
       };
     }
 
+    let failure = 'FETCH_FAILED';
     // Layer 2: direct json3 fetch in MAIN world (with YouTube session cookies)
     try {
       const json3Url = bestTrack.baseUrl.includes('fmt=')
@@ -515,6 +539,7 @@ export default defineUnlistedScript(() => {
         : `${bestTrack.baseUrl}&fmt=json3`;
       const resp = await origFetch(json3Url, { credentials: 'include' });
       const text = await resp.text();
+      if (resp.ok) failure = text.trim() ? 'BAD_FORMAT' : 'EMPTY_RESPONSE';
       if (resp.ok && text && text.trim().startsWith('{')) {
         const parsed = JSON.parse(text);
         if (Array.isArray(parsed?.events) && parsed.events.length > 0) {
@@ -617,24 +642,40 @@ export default defineUnlistedScript(() => {
       };
     }
 
-    logger.warn('All 4 subtitle extraction layers failed', { videoId });
+    logger.warn('All 4 subtitle extraction layers failed', { videoId, failure });
     return {
       ok: false,
-      reason: isYouTubeAdPlaying(getPlayerElement()) ? 'AD_PLAYING' : 'FETCH_FAILED',
+      reason: isYouTubeAdPlaying(getPlayerElement()) ? 'AD_PLAYING' : failure,
       videoId,
       videoTitle,
     };
   }
 
   window.addEventListener(YT_REQUEST_SUBTITLES_EVENT, async (event: Event) => {
-    const custom = event as CustomEvent<{ requestId: string; videoId: string }>;
-    const { requestId, videoId } = custom.detail || {};
-    if (!requestId || !videoId) return;
+    // 使用字符串在 Firefox 的扩展与页面环境之间传递事件（同时兼容对象形式）。
+    const raw = (event as CustomEvent).detail;
+    let request: { requestId?: unknown; videoId?: unknown } | undefined;
+    try {
+      request = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    } catch {
+      return;
+    }
+    const { requestId, videoId } = request || {};
+    if (
+      typeof requestId !== 'string' ||
+      typeof videoId !== 'string' ||
+      videoId !== new URL(location.href).searchParams.get('v')
+    ) {
+      return;
+    }
 
-    const result = await extractSubtitlesForVideo(videoId);
+    const result = await extractSubtitlesForVideo(videoId).catch(() => ({
+      ok: false,
+      reason: 'FETCH_FAILED',
+    }));
     window.dispatchEvent(
       new CustomEvent(YT_SUBTITLES_RESPONSE_EVENT, {
-        detail: { requestId, ...result },
+        detail: JSON.stringify({ requestId, ...result }),
       }),
     );
   });

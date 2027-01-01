@@ -24,8 +24,27 @@ export function splitHighlightedSentence(
   sentence: string,
   surface: string,
   lemma: string,
+  spans?: [number, number][],
 ): HighlightSegment[] {
   if (!sentence) return [];
+  if (spans?.length) {
+    let offset = 0;
+    const segments: HighlightSegment[] = [];
+    for (const [start, end] of spans) {
+      if (!Number.isInteger(start) || !Number.isInteger(end) ||
+          start < offset || end <= start || end > sentence.length) {
+        segments.length = 0;
+        break;
+      }
+      if (offset < start) segments.push({ text: sentence.slice(offset, start), highlighted: false });
+      segments.push({ text: sentence.slice(start, end), highlighted: true });
+      offset = end;
+    }
+    if (segments.length) {
+      if (offset < sentence.length) segments.push({ text: sentence.slice(offset), highlighted: false });
+      return segments;
+    }
+  }
   const targets = Array.from(new Set([surface, lemma].filter(Boolean)))
     .map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
     .sort((a, b) => b.length - a.length);

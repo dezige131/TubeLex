@@ -1,3 +1,5 @@
+import { makeOccurrence, tokenize } from './caption-tokens';
+import { matchPhrase, phraseEntries } from './phrases';
 import { browser } from 'wxt/browser';
 import {
   decodeTagMask,
@@ -31,14 +33,25 @@ const STOP_WORDS = new Set([
   'going', 'got', 'yeah', 'okay', 'actually', 'basically', 'literally', 'guys', 'hey',
 ]);
 
-const TOKEN_RE = /[A-Za-z]+(?:['’][A-Za-z]+)?/g;
+const NOISE = new Set(['uh', 'um', 'hmm', 'hm', 'ah', 'oh', 'eh', 'er', 'erm', 'yep',
+  'nope', 'nah', 'ok', 'hey', 'hi', 'yo', 'wow', 'whoa', 'yay', 'gonna', 'wanna', 'gotta', 'kinda', 'sorta',
+  'dunno', 'lemme', 'gimme', 'ain', 'aren', 'couldn', 'didn', 'doesn', 'hadn', 'hasn',
+  'isn', 'mightn', 'mustn', 'needn', 'shan', 'shouldn', 'wasn', 'weren', 'wouldn']);
+
+interface Analysis {
+  items: Map<string, VideoVocabItem>;
+  timeline: WordOccurrence[];
+  // Only the corresponding occurrence is covered, not every use of that word.
+  covered: Map<string, string>;
+}
 
 export class DictionaryEngine {
-  private payload: CompactDictPayload;
   private entryCache = new Map<string, DictEntry>();
+  private analyses = new WeakMap<CaptionCue[], Analysis>();
+  private cet6Only: Set<string>;
 
-  constructor(payload: CompactDictPayload) {
-    this.payload = payload;
+  constructor(private payload: CompactDictPayload) {
+    this.cet6Only = new Set(payload.cet6Only);
   }
 
   get stats() {
@@ -46,15 +59,15 @@ export class DictionaryEngine {
   }
 
   hasWord(word: string): boolean {
-    return Object.prototype.hasOwnProperty.call(this.payload.words, word);
+    return Object.prototype.hasOwnProperty.call(this.payload.words, word) || phraseEntries.has(word);
   }
 
   getEntry(word: string): DictEntry | null {
     const key = word.toLowerCase();
-    const cached = this.entryCache.get(key);
+    const cached = this.entryCache.get(key) ?? phraseEntries.get(key);
     if (cached) return cached;
     const tuple = this.payload.words[key];
-    if (!tuple) return null;
+    if (!Array.isArray(tuple)) return null;
     const entry: DictEntry = {
       word: key,
       phonetic: tuple[0],
@@ -68,299 +81,151 @@ export class DictionaryEngine {
     return entry;
   }
 
-  /**
-   * Lemmatize an English word using:
-   * 1) Precomputed inflection map from ECDICT + lemma.en.txt
-   * 2) Exact headword lookup
-   * 3) Morphological suffix rules validated against the dictionary
-   */
+  private canonical(word: string) {
+    const alias = this.payload.aliases?.[word];
+    if (typeof alias === 'string' && this.hasWord(alias)) return alias;
+    return word;
+  }
+
+  /** Resolve lexical identity before applying difficulty or personal filters. */
   lemmatize(rawToken: string): string | null {
-    // Strip trailing possessive 's or contraction parts (e.g. "don't", "user's")
-    const cleaned = rawToken
-      .toLowerCase()
-      .replace(/['’](s|re|ve|ll|d|m|t)$/i, '')
-      .replace(/[^a-z]/g, '');
-
-    if (cleaned.length < 3 || STOP_WORDS.has(cleaned)) {
-      return null;
-    }
-
-    // 1. Precomputed lemma mapping (handles irregular forms + inflection stubs)
-    const mapped = this.payload.lemmas[cleaned];
-    if (mapped) {
-      if (STOP_WORDS.has(mapped)) return null;
-      if (this.hasWord(mapped)) return mapped;
-    }
-
-    // 2. Direct dictionary hit
-    if (this.hasWord(cleaned)) {
-      return cleaned;
-    }
-
-    // 3. Rule-based morphological fallback validated against dictionary
+    const trimmed = rawToken.trim().toLowerCase().replace(/’/g, "'").replace(/[‐‑]/g, '-');
+    if (phraseEntries.has(trimmed)) return trimmed;
+    if (/n't\b|'(?:re|ve|ll|d|m|t)\b/.test(trimmed)) return null;
+    const cleaned = trimmed.replace(/'s$/, '');
+    if (!cleaned || NOISE.has(cleaned)) return null;
+    const key = this.canonical(cleaned);
+    const proper = this.payload.proper?.[key];
+    if (typeof proper === 'string' && rawToken[0] !== rawToken[0]?.toUpperCase()) return null;
+    const mapped = this.payload.lemmas[key];
+    if (typeof mapped === 'string' && this.hasWord(mapped)) return this.canonical(mapped);
+    if (this.hasWord(key)) return key;
+    if (key.length < 3 || !/^[a-z]+$/.test(key)) return null;
+    // No speculative conversion of unknown names into unrelated adverbs or comparatives.
     const candidates: string[] = [];
-
-    // Plurals & 3rd-person singular (-ies -> -y, -ves -> -f/-fe, -es, -s)
-    if (cleaned.endsWith('ies') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -3) + 'y');
-    }
-    if (cleaned.endsWith('ves') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -3) + 'f', cleaned.slice(0, -3) + 'fe');
-    }
-    if (cleaned.endsWith('es') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -2), cleaned.slice(0, -1));
-    } else if (cleaned.endsWith('s') && !cleaned.endsWith('ss') && cleaned.length > 3) {
-      candidates.push(cleaned.slice(0, -1));
-    }
-
-    // Past tense / participle (-ied -> -y, doubled consonant + ed, -ed -> '', -e)
-    if (cleaned.endsWith('ied') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -3) + 'y');
-    }
-    if (cleaned.endsWith('ed') && cleaned.length > 4) {
-      const stem = cleaned.slice(0, -2);
+    if (key.endsWith('ies')) candidates.push(key.slice(0, -3) + 'y');
+    if (key.endsWith('ves')) candidates.push(key.slice(0, -3) + 'f', key.slice(0, -3) + 'fe');
+    if (key.endsWith('s') && !key.endsWith('ss')) candidates.push(key.slice(0, -1));
+    if (key.endsWith('es')) candidates.push(key.slice(0, -2));
+    if (key.endsWith('ied')) candidates.push(key.slice(0, -3) + 'y');
+    if (key.endsWith('ying')) candidates.push(key.slice(0, -4) + 'ie');
+    const stem = key.replace(/(?:ing|ed)$/, '');
+    if (stem !== key && stem.length >= 3) {
       candidates.push(stem, stem + 'e');
-      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
-        candidates.push(stem.slice(0, -1));
-      }
+      if (stem.at(-1) === stem.at(-2)) candidates.push(stem.slice(0, -1));
     }
-
-    // Gerund / present participle (-ying -> -ie, doubled consonant + ing, -ing -> '', -e)
-    if (cleaned.endsWith('ying') && cleaned.length > 5) {
-      candidates.push(cleaned.slice(0, -4) + 'ie');
+    for (const candidate of candidates) {
+      const lemma = this.canonical(candidate);
+      if (this.hasWord(lemma)) return lemma;
     }
-    if (cleaned.endsWith('ing') && cleaned.length > 5) {
-      const stem = cleaned.slice(0, -3);
-      candidates.push(stem, stem + 'e');
-      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
-        candidates.push(stem.slice(0, -1));
-      }
-    }
-
-    // Comparatives / superlatives (-ier/-iest, -er/-est)
-    if (cleaned.endsWith('ier') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -3) + 'y');
-    }
-    if (cleaned.endsWith('iest') && cleaned.length > 5) {
-      candidates.push(cleaned.slice(0, -4) + 'y');
-    }
-    if (cleaned.endsWith('er') && cleaned.length > 4) {
-      const stem = cleaned.slice(0, -2);
-      candidates.push(stem, stem + 'e');
-      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
-        candidates.push(stem.slice(0, -1));
-      }
-    }
-    if (cleaned.endsWith('est') && cleaned.length > 5) {
-      const stem = cleaned.slice(0, -3);
-      candidates.push(stem, stem + 'e');
-      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) {
-        candidates.push(stem.slice(0, -1));
-      }
-    }
-
-    // Adverbs (-ily -> -y, -ly -> '')
-    if (cleaned.endsWith('ily') && cleaned.length > 5) {
-      candidates.push(cleaned.slice(0, -3) + 'y');
-    }
-    if (cleaned.endsWith('ly') && cleaned.length > 4) {
-      candidates.push(cleaned.slice(0, -2), cleaned.slice(0, -2) + 'le');
-    }
-
-    for (const cand of candidates) {
-      if (STOP_WORDS.has(cand)) return null;
-      const mappedCand = this.payload.lemmas[cand];
-      if (mappedCand && this.hasWord(mappedCand)) {
-        return STOP_WORDS.has(mappedCand) ? null : mappedCand;
-      }
-      if (this.hasWord(cand)) return cand;
-    }
-
     return null;
   }
 
-  /**
-   * Determine if a dictionary entry qualifies as an unfamiliar word under current settings.
-   */
+  private inScope(entry: DictEntry, settings: UserSettings) {
+    // Curated expressions have their own learning lane, even with no exam tag.
+    if (entry.word.includes(' ') || settings.filterMode === 'level') return true;
+    return settings.targetWordlists.some(tag => {
+      if (!(entry.tagMask & TAG_BITS[tag])) return false;
+      if (tag !== 'cet6' || !settings.cet6Only) return true;
+      return this.payload.cet6Only
+        ? this.cet6Only.has(entry.word)
+        : !(entry.tagMask & TAG_BITS.cet4);
+    });
+  }
+
+  private filterReason(entry: DictEntry, settings: UserSettings, known: Set<string>): string | undefined {
+    if (known.has(entry.word)) return '已掌握';
+    if (entry.word.includes(' ')) return;
+    if (STOP_WORDS.has(entry.word) || entry.word.length < 3) return '基础常用词';
+    if (typeof this.payload.proper?.[entry.word] === 'string') return '专有名词';
+    const book = settings.filterMode === 'wordlist';
+    const level = book ? settings.wordlistExcludeLevel : settings.levelPreset;
+    if (level === 'none') return;
+    const preset = book
+      ? WORDLIST_EXCLUDE_OPTIONS.find(o => o.id === level)
+      : LEVEL_PRESET_OPTIONS.find(o => o.id === level);
+    if (preset && (entry.tagMask & preset.skipTagMask)) return '基础词书重叠';
+    const maxRank = level === 'custom'
+      ? (book ? settings.wordlistExcludeFreqRank : settings.customFreqRank)
+      : preset?.maxSkipFreqRank;
+    if (maxRank && entry.freqRank > 0 && entry.freqRank <= maxRank) return '词频前 ' + maxRank;
+    if (preset && entry.collins >= preset.minSkipCollins) return '常用词（柯林斯 ' + entry.collins + ' 星）';
+  }
+
   isTargetWord(entry: DictEntry, settings: UserSettings, knownWords: Set<string>): boolean {
-    if (knownWords.has(entry.word) || STOP_WORDS.has(entry.word)) {
-      return false;
-    }
-
-    if (settings.filterMode === 'wordlist') {
-      let targetMask = 0;
-      for (const tag of settings.targetWordlists) {
-        targetMask |= TAG_BITS[tag] ?? 0;
-      }
-      if (targetMask === 0) return false;
-      if ((entry.tagMask & targetMask) === 0) return false;
-
-      // Apply optional basic-vocabulary exclusion on top of selected exam wordlists
-      const exLevel = settings.wordlistExcludeLevel ?? 'gk';
-      if (exLevel === 'none') return true;
-      if (exLevel === 'custom') {
-        if (entry.freqRank > 0 && entry.freqRank <= settings.wordlistExcludeFreqRank) {
-          return false;
-        }
-        return true;
-      }
-
-      const exPreset = WORDLIST_EXCLUDE_OPTIONS.find((o) => o.id === exLevel);
-      if (!exPreset) return true;
-      if ((entry.tagMask & exPreset.skipTagMask) !== 0) return false;
-      if (entry.collins >= exPreset.minSkipCollins) return false;
-      if (entry.freqRank > 0 && entry.freqRank <= exPreset.maxSkipFreqRank) return false;
-      return true;
-    }
-
-    // Level / frequency filtering mode
-    if (settings.levelPreset === 'custom') {
-      const threshold = settings.customFreqRank;
-      // Words ranked 1..threshold are considered known; unranked (0) or > threshold are unfamiliar
-      if (entry.freqRank > 0 && entry.freqRank <= threshold) {
-        return false;
-      }
-      return true;
-    }
-
-    const preset =
-      LEVEL_PRESET_OPTIONS.find((p) => p.id === settings.levelPreset) ??
-      LEVEL_PRESET_OPTIONS[2]!;
-
-    // If word belongs to a lower/already-mastered exam tier -> skip
-    if ((entry.tagMask & preset.skipTagMask) !== 0) {
-      return false;
-    }
-    // If word is very common by Collins star rating -> skip
-    if (entry.collins >= preset.minSkipCollins) {
-      return false;
-    }
-    // If word is within high-frequency rank threshold -> skip
-    if (entry.freqRank > 0 && entry.freqRank <= preset.maxSkipFreqRank) {
-      return false;
-    }
-    return true;
+    return this.inScope(entry, settings) && !this.filterReason(entry, settings, knownWords);
   }
 
-  /**
-   * Scan all subtitle cues and extract deduplicated VideoVocabItems + chronological occurrences.
-   */
-  extractVocabulary(
-    cues: CaptionCue[],
-    settings: UserSettings,
-    knownWords: Set<string>,
-  ): { items: VideoVocabItem[]; timeline: WordOccurrence[] } {
-    const byLemma = new Map<string, VideoVocabItem>();
+  /** Subtitle arrays are immutable and replaced upon reload. All views share one analysis. */
+  private analyze(cues: CaptionCue[]): Analysis {
+    const cached = this.analyses.get(cues);
+    if (cached) return cached;
+    const items = new Map<string, VideoVocabItem>();
     const timeline: WordOccurrence[] = [];
-
-    for (let cueIndex = 0; cueIndex < cues.length; cueIndex++) {
-      const cue = cues[cueIndex];
-      if (!cue) continue;
-      const seenInCue = new Set<string>();
-
-      if (cue.words && cue.words.length > 0) {
-        // Precise word-level timestamps (typical for ASR json3)
-        for (const wTok of cue.words) {
-          const matches = wTok.text.match(TOKEN_RE);
-          if (!matches) continue;
-          for (const raw of matches) {
-            const lemma = this.lemmatize(raw);
-            if (!lemma) continue;
-            const entry = this.getEntry(lemma);
-            if (!entry || !this.isTargetWord(entry, settings, knownWords)) continue;
-            if (seenInCue.has(lemma)) continue;
-            seenInCue.add(lemma);
-
-            const occ: WordOccurrence = {
-              id: `${lemma}@${wTok.startMs}@${cueIndex}`,
-              lemma,
-              surface: raw,
-              startMs: wTok.startMs,
-              endMs: Math.max(wTok.endMs, wTok.startMs + 1200),
-              sentence: cue.text,
-              cueIndex,
-            };
-            timeline.push(occ);
-            this.recordOccurrence(byLemma, entry, occ);
-          }
-        }
-      } else {
-        // Cue-level timestamps (typical for manual captions)
-        const matches = cue.text.match(TOKEN_RE);
-        if (!matches) continue;
-        const cueDur = Math.max(1200, cue.endMs - cue.startMs);
-        const totalChars = Math.max(1, cue.text.length);
-
-        let searchFrom = 0;
-        for (const raw of matches) {
-          const idx = cue.text.indexOf(raw, searchFrom);
-          if (idx >= 0) searchFrom = idx + raw.length;
-          const lemma = this.lemmatize(raw);
-          if (!lemma) continue;
-          const entry = this.getEntry(lemma);
-          if (!entry || !this.isTargetWord(entry, settings, knownWords)) continue;
-          if (seenInCue.has(lemma)) continue;
-          seenInCue.add(lemma);
-
-          // Estimate proportional sub-cue onset time for smoother multi-word cue rollout
-          const ratio = idx >= 0 ? Math.min(0.85, idx / totalChars) : 0;
-          const approxStart = Math.round(cue.startMs + cueDur * ratio * 0.65);
-
-          const occ: WordOccurrence = {
-            id: `${lemma}@${approxStart}@${cueIndex}`,
-            lemma,
-            surface: raw,
-            startMs: approxStart,
-            endMs: cue.endMs,
-            sentence: cue.text,
-            cueIndex,
-          };
-          timeline.push(occ);
-          this.recordOccurrence(byLemma, entry, occ);
+    const covered = new Map<string, string>();
+    const expressions = new Map<ReturnType<typeof tokenize>[number], string>();
+    const stream = tokenize(cues);
+    const add = (entry: DictEntry, occ: WordOccurrence) => {
+      timeline.push(occ);
+      this.recordOccurrence(items, entry, occ);
+    };
+    let next = 0;
+    for (const [index, token] of stream.entries()) {
+      if (index >= next) {
+        const hit = matchPhrase(stream, index);
+        if (hit) {
+          next = hit.end;
+          add(hit.entry, makeOccurrence(cues, hit.entry.word, hit.parts));
+          for (const part of hit.parts) expressions.set(part, hit.entry.word);
         }
       }
+      const lemma = this.lemmatize(token.text);
+      if (!lemma) continue;
+      const entry = this.getEntry(lemma);
+      if (!entry) continue;
+      const occ = makeOccurrence(cues, lemma, [token]);
+      const phrase = expressions.get(token);
+      if (phrase) covered.set(occ.id, phrase);
+      add(entry, occ);
     }
-
     timeline.sort((a, b) => a.startMs - b.startMs);
-    const items = sortVocabItems(Array.from(byLemma.values()), settings.sortMode);
-    return { items, timeline };
+    const result = { items, timeline, covered };
+    this.analyses.set(cues, result);
+    return result;
   }
 
-  /**
-   * Scan cues for any already-saved lemmas regardless of current difficulty/wordlist filter,
-   * returning the first occurrence of each matched saved lemma so new video contexts can be silently logged.
-   */
-  findSavedWordMatches(
-    cues: CaptionCue[],
-    savedLemmas: Set<string>,
-  ): Array<{ lemma: string; sentence: string; startMs: number }> {
-    if (savedLemmas.size === 0 || cues.length === 0) return [];
-    const found = new Map<string, { lemma: string; sentence: string; startMs: number }>();
-
-    for (const cue of cues) {
-      if (found.size >= savedLemmas.size) break;
-      if (cue.words && cue.words.length > 0) {
-        for (const wTok of cue.words) {
-          const matches = wTok.text.match(TOKEN_RE);
-          if (!matches) continue;
-          for (const raw of matches) {
-            const lemma = this.lemmatize(raw);
-            if (!lemma || !savedLemmas.has(lemma) || found.has(lemma)) continue;
-            found.set(lemma, { lemma, sentence: cue.text, startMs: wTok.startMs });
-          }
-        }
-      } else {
-        const matches = cue.text.match(TOKEN_RE);
-        if (!matches) continue;
-        for (const raw of matches) {
-          const lemma = this.lemmatize(raw);
-          if (!lemma || !savedLemmas.has(lemma) || found.has(lemma)) continue;
-          found.set(lemma, { lemma, sentence: cue.text, startMs: cue.startMs });
-        }
-      }
+  extractVocabulary(cues: CaptionCue[], settings: UserSettings, knownWords: Set<string>) {
+    const base = this.analyze(cues);
+    const all: VideoVocabItem[] = [];
+    const eligible = new Set<string>();
+    const visible = new Set<string>();
+    for (const item of base.items.values()) {
+      if (!this.inScope(item.entry, settings)) continue;
+      const reason = this.filterReason(item.entry, settings, knownWords);
+      all.push(reason ? { ...item, filterReason: reason } : item);
+      visible.add(item.lemma);
+      if (!reason) eligible.add(item.lemma);
     }
+    const allTimeline = base.timeline.filter(occ => visible.has(occ.lemma));
+    const timeline = allTimeline.filter(occ => {
+      const expression = base.covered.get(occ.id);
+      return eligible.has(occ.lemma) && (!expression || !eligible.has(expression));
+    });
+    return {
+      items: sortVocabItems(all.filter(item => eligible.has(item.lemma)), settings.sortMode),
+      allItems: sortVocabItems(all, settings.sortMode),
+      timeline,
+      allTimeline,
+    };
+  }
 
-    return Array.from(found.values());
+  findSavedWordMatches(cues: CaptionCue[], savedLemmas: Set<string>): WordOccurrence[] {
+    if (!savedLemmas.size || !cues.length) return [];
+    const matches: WordOccurrence[] = [];
+    for (const [lemma, item] of this.analyze(cues).items) {
+      if (savedLemmas.has(lemma)) matches.push(item.occurrences[0]!);
+    }
+    return matches;
   }
 
   private recordOccurrence(

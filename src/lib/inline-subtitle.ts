@@ -1,3 +1,4 @@
+import { lookupAIExplanation } from './ai';
 import type { DictionaryEngine } from './dictionary';
 import type {
   AIWordExplanation,
@@ -159,7 +160,9 @@ export function annotateCueText(
     const lemma = dictEngine.lemmatize(raw);
     const entry = lemma ? dictEngine.getEntry(lemma) : null;
     const isTarget = Boolean(entry && dictEngine.isTargetWord(entry, settings, knownWords));
-    const aiExplanation = lemma ? aiMap[lemma] : undefined;
+    const aiExplanation = lemma
+      ? lookupAIExplanation(aiMap, { lemma, surface: raw, sentence: text })
+      : undefined;
 
     let showGloss = false;
     let shortGloss: string | undefined;

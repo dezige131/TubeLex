@@ -28,6 +28,7 @@ import {
   WORDLIST_EXCLUDE_OPTIONS,
 } from '../lib/constants';
 import type {
+  AIWordExplanation,
   ExamTag,
   SidebarTab,
   SortMode,
@@ -54,6 +55,7 @@ interface SidebarPanelProps {
   settings: UserSettings;
   isDark: boolean;
   savedLemmas: Set<string>;
+  aiMap?: Record<string, AIWordExplanation>;
   aiBatchLoading: boolean;
   aiSingleLoadingLemma: string | null;
   aiNotice?: string | null;
@@ -65,7 +67,7 @@ interface SidebarPanelProps {
   onMarkKnown: (lemma: string) => void;
   onToggleSave: (item: VideoVocabItem, occ?: WordOccurrence) => void;
   onAIExplainAll: () => void;
-  onAIExplainSingle: (item: VideoVocabItem) => void;
+  onAIExplainSingle: (item: VideoVocabItem, occ?: WordOccurrence) => void;
   onOpenOptions: (tab?: string) => void;
 }
 
@@ -94,6 +96,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   settings,
   isDark,
   savedLemmas,
+  aiMap,
   aiBatchLoading,
   aiSingleLoadingLemma,
   aiNotice,
@@ -559,6 +562,17 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           );
                         })}
                       </div>
+                      {settings.targetWordlists.includes('cet6') && (
+                        <label className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={settings.cet6Only}
+                            onChange={(e) => onUpdateSettings({ cet6Only: e.target.checked })}
+                            className="w-3.5 h-3.5 accent-slate-800 dark:accent-zinc-200 cursor-pointer"
+                          />
+                          <span>仅保留六级增量词（排除四级词）</span>
+                        </label>
+                      )}
                     </div>
 
                     <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.07] space-y-2">
@@ -803,6 +817,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                               item={item}
                               accent={settings.accent}
                               isSaved={savedLemmas.has(item.lemma)}
+                              aiMap={aiMap}
                               aiEnabled={aiEnabled}
                               aiLoading={aiSingleLoadingLemma === item.lemma}
                               highlightVisuals={sentenceHighlightVisuals}
@@ -882,6 +897,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                                   isSaved={savedLemmas.has(item.lemma)}
                                   isActive={isActive}
                                   isUpcoming={isUpcoming}
+                                  aiMap={aiMap}
                                   aiEnabled={aiEnabled}
                                   aiLoading={aiSingleLoadingLemma === item.lemma}
                                   highlightVisuals={sentenceHighlightVisuals}

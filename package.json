@@ -1,6 +1,6 @@
 {
   "name": "tubelex",
-  "version": "0.1.0",
+  "version": "0.7.0",
   "license": "GPL-3.0",
   "private": true,
   "description": "Zero-API-key YouTube and Bilibili English vocabulary companion: pre-watch preview, synchronized floating & sidebar live feed, offline dictionary, and wordbook.",
@@ -9,11 +9,16 @@
     "dev": "wxt",
     "dev:firefox": "wxt -b firefox",
     "build": "wxt build",
+    "build:edge": "wxt build -b edge",
     "build:firefox": "wxt build -b firefox",
     "zip": "wxt zip",
     "postinstall": "wxt prepare",
     "compile": "tsc --noEmit",
     "test": "vitest run",
+    "check:dict": "python -B scripts/check_dictionary.py",
+    "package:all": "python -B scripts/package_release.py",
+    "test:backup": "python -B -X utf8 scripts/check_backup.py",
+    "test:browser": "python -B -X utf8 scripts/browser_smoke.py",
     "build:dict": "python scripts/build_dict.py"
   },
   "dependencies": {

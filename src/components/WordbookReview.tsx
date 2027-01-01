@@ -1,26 +1,15 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import {
-  ArrowLeft,
-  Check,
-  ChevronRight,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  Film,
-  Layers,
-  RotateCcw,
-  Shuffle,
-  Sparkles,
-  Volume2,
-} from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { browser } from 'wxt/browser';
+import { ArrowLeft, Check, Headphones, Shuffle, Volume2 } from 'lucide-react';
 import { playPronunciation } from '../lib/audio';
-import { formatTimestamp, splitHighlightedSentence } from '../lib/format';
+import { splitHighlightedSentence, formatTimestamp } from '../lib/format';
+import { gradeWord, grades, type Grade } from '../lib/learning';
 import { pickPrimaryContext } from '../lib/storage';
 import { buildVideoTimestampUrl } from '../lib/video-url';
-import type { AccentType, SavedWordRecord, WordContextSource } from '../lib/types';
+import type { AccentType, SavedWordRecord } from '../lib/types';
 import { ExamTagBadges } from './Badge';
 
-interface WordbookReviewProps {
+interface Props {
   words: SavedWordRecord[];
   preferredVideoId?: string;
   accent: AccentType;
@@ -29,514 +18,233 @@ interface WordbookReviewProps {
   onExit: () => void;
 }
 
-function shuffleList<T>(arr: T[]): T[] {
-  const copy = [...arr];
+const labels = { again: '忘记了', hard: '有点难', good: '记得', easy: '很简单' };
+const modes = { en: '英译中', zh: '中译英', cloze: '原句 / 短语填空', listen: '听原声猜词' };
+type Mode = keyof typeof modes;
+const control = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-100 dark:bg-white/10 px-3 py-2 text-xs font-medium hover:bg-slate-200 dark:hover:bg-white/20 disabled:opacity-40';
+const card = 'rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#17171c] p-5 shadow-sm';
+const primary = 'rounded-xl bg-rose-600 hover:bg-rose-700 px-5 py-3 text-sm font-semibold text-white disabled:opacity-50';
+const colors = {
+  again: 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-200',
+  hard: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200',
+  good: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-200',
+  easy: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200',
+};
+
+function shuffle<T>(items: T[]) {
+  const copy = [...items];
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    const tmp = copy[i]!;
-    copy[i] = copy[j]!;
-    copy[j] = tmp;
+    [copy[i], copy[j]] = [copy[j]!, copy[i]!];
   }
   return copy;
 }
 
-export const WordbookReview: React.FC<WordbookReviewProps> = ({
-  words,
-  preferredVideoId,
-  accent,
-  scopeLabel,
-  onMasterWord,
-  onExit,
-}) => {
-  const [queue, setQueue] = useState<SavedWordRecord[]>(() => [...words]);
+export function WordbookReview({ words, preferredVideoId, accent, scopeLabel, onMasterWord, onExit }: Props) {
+  const [queue, setQueue] = useState(() => [...words]);
   const [cursor, setCursor] = useState(0);
+  const [mode, setMode] = useState<Mode>('en');
   const [revealed, setRevealed] = useState(false);
-  const [showSentenceHint, setShowSentenceHint] = useState(true);
-  const [autoAudio, setAutoAudio] = useState(false);
-  const [contextCursor, setContextCursor] = useState(0);
-
-  // Session stats
-  const [masteredCount, setMasteredCount] = useState(0);
-  const [repeatedCount, setRepeatedCount] = useState(0);
-  const [reviewedCount, setReviewedCount] = useState(0);
-  const [masteredLemmas, setMasteredLemmas] = useState<Set<string>>(() => new Set());
-  const [finished, setFinished] = useState(words.length === 0);
-
-  const current = queue[cursor];
-
-  // Auto-pronounce when advancing card if user toggled autoAudio on
-  useEffect(() => {
-    if (!finished && current && autoAudio) {
-      void playPronunciation(current.lemma, accent);
-    }
-  }, [cursor, finished, current?.lemma, autoAudio, accent]);
-
-  // Reset per-card state when card changes
-  useEffect(() => {
+  const [contextIndex, setContextIndex] = useState(0);
+  const [auto, setAuto] = useState(false);
+  const [hint, setHint] = useState(true);
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [rate, setRate] = useState(1);
+  const [repeat, setRepeat] = useState(1);
+  const [guess, setGuess] = useState('');
+  const [mastered, setMastered] = useState(new Set<string>());
+  const [forgotten, setForgotten] = useState(0);
+  const locked = useRef(false);
+  const item = queue[cursor];
+  const initial = item && pickPrimaryContext(item, preferredVideoId);
+  const contexts = initial ? [initial, ...item!.contexts.filter(c => c !== initial)] : [];
+  const ctx = contexts[contextIndex] ?? initial;
+  const segments = ctx && item
+    ? splitHighlightedSentence(ctx.sentence, ctx.surface || item.lemma, item.lemma, ctx.spans) : [];
+  const canHide = segments.some(s => s.highlighted);
+  const showWord = revealed || mode === 'en';
+  const meaning = ctx?.aiMeaning || item?.translation;
+  const answer = segments.filter(s => s.highlighted).map(s => s.text).join(' ') || ctx?.surface || item?.lemma;
+  const progress = queue.length ? Math.round(cursor / queue.length * 100) : 0;
+  const say = () => item && void playPronunciation(item.lemma, accent);
+  const reset = () => {
     setRevealed(false);
-    setContextCursor(0);
-  }, [cursor, current?.lemma]);
-
-  const advanceOrFinish = useCallback(
-    (nextQueue: SavedWordRecord[], nextCursor: number) => {
-      if (nextCursor >= nextQueue.length) {
-        setFinished(true);
-      } else {
-        setCursor(nextCursor);
-      }
-    },
-    [],
-  );
-
-  const handleReveal = useCallback(() => {
-    if (!current || revealed) return;
-    setRevealed(true);
-    void playPronunciation(current.lemma, accent);
-  }, [current, revealed, accent]);
-
-  const handleRepeatLater = useCallback(() => {
-    if (!current) return;
-    setRepeatedCount((c) => c + 1);
-    setReviewedCount((c) => c + 1);
-
-    // Reinsert current card 3~4 slots ahead in this session for active recall
-    const nextQueue = [...queue];
-    const insertIdx = Math.min(nextQueue.length, cursor + 4);
-    nextQueue.splice(insertIdx, 0, current);
-    setQueue(nextQueue);
-    advanceOrFinish(nextQueue, cursor + 1);
-  }, [current, queue, cursor, advanceOrFinish]);
-
-  const handleKeepNext = useCallback(() => {
-    if (!current) return;
-    setReviewedCount((c) => c + 1);
-    advanceOrFinish(queue, cursor + 1);
-  }, [current, queue, cursor, advanceOrFinish]);
-
-  const handleMaster = useCallback(async () => {
-    if (!current) return;
-    const lemma = current.lemma;
-    setMasteredCount((c) => c + 1);
-    setReviewedCount((c) => c + 1);
-    setMasteredLemmas((prev) => new Set(prev).add(lemma));
-
-    await onMasterWord(lemma);
-
-    // Remove any future repeated copies of this mastered word in the current queue
-    const nextQueue = queue.filter((w, idx) => idx <= cursor || w.lemma !== lemma);
-    setQueue(nextQueue);
-    advanceOrFinish(nextQueue, cursor + 1);
-  }, [current, queue, cursor, onMasterWord, advanceOrFinish]);
-
-  const handleRestart = (shuffled: boolean) => {
-    const remaining = words.filter((w) => !masteredLemmas.has(w.lemma));
-    const next = shuffled ? shuffleList(remaining) : [...remaining];
-    setQueue(next);
-    setCursor(0);
-    setRevealed(false);
-    setContextCursor(0);
-    setRepeatedCount(0);
-    setReviewedCount(0);
-    setFinished(next.length === 0);
+    setContextIndex(0);
+    setGuess('');
+    setStatus('');
   };
-
-  const handleShuffleRemaining = () => {
-    if (finished || cursor >= queue.length - 1) return;
-    const past = queue.slice(0, cursor);
-    const rest = shuffleList(queue.slice(cursor));
-    setQueue([...past, ...rest]);
-    setRevealed(false);
-    setContextCursor(0);
-  };
-
-  // Keyboard shortcuts for effortless rapid review
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+    if (auto && item && mode === 'en') void playPronunciation(item.lemma, accent);
+  }, [cursor, auto, item, mode, accent]);
 
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onExit();
-        return;
-      }
-
-      if (finished || !current) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (!revealed) {
-          handleReveal();
-        } else {
-          void playPronunciation(current.lemma, accent);
+  async function assess(mark: Grade | 'master' | 'skip') {
+    if (!item || locked.current) return;
+    locked.current = true;
+    setBusy(true);
+    try {
+      if (mark === 'master') {
+        await onMasterWord(item.lemma);
+        setMastered(prev => new Set([...prev, item.lemma]));
+        setQueue(prev => prev.filter((w, i) => i <= cursor || w.lemma !== item.lemma));
+      } else if (mark !== 'skip') {
+        await gradeWord(item.lemma, mark, ctx?.videoId);
+        if (mark === 'again') {
+          setForgotten(n => n + 1);
+          setQueue(prev => {
+            const copy = [...prev];
+            copy.splice(Math.min(cursor + 4, copy.length), 0, item);
+            return copy;
+          });
         }
-      } else if (e.key.toLowerCase() === 'r') {
-        e.preventDefault();
-        void playPronunciation(current.lemma, accent);
-      } else if (e.key === '1' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handleRepeatLater();
-      } else if (e.key === '2' || e.key === 'ArrowRight') {
-        e.preventDefault();
-        handleKeepNext();
-      } else if (e.key === '3' || e.key === 'Enter') {
-        e.preventDefault();
-        void handleMaster();
       }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    finished,
-    current,
-    revealed,
-    accent,
-    onExit,
-    handleReveal,
-    handleRepeatLater,
-    handleKeepNext,
-    handleMaster,
-  ]);
-
-  // Build ordered contexts for current card (prioritizing filtered video if active)
-  const orderedContexts: WordContextSource[] = (() => {
-    if (!current) return [];
-    if (current.contexts.length === 0) {
-      const fallback = pickPrimaryContext(current, preferredVideoId);
-      return fallback ? [fallback] : [];
+      setCursor(n => n + 1);
+      reset();
+    } catch (e) {
+      setStatus('保存失败，请重试。' + String(e));
+    } finally {
+      locked.current = false;
+      setBusy(false);
     }
-    if (!preferredVideoId) return current.contexts;
-    return [
-      ...current.contexts.filter((c) => c.videoId === preferredVideoId),
-      ...current.contexts.filter((c) => c.videoId !== preferredVideoId),
-    ];
-  })();
-
-  const activeCtx =
-    orderedContexts.length > 0
-      ? orderedContexts[contextCursor % orderedContexts.length]
-      : undefined;
-
-  // Completion Screen
-  if (finished || !current) {
-    const remainingWordsCount = words.filter((w) => !masteredLemmas.has(w.lemma)).length;
-    return (
-      <div className="space-y-4 animate-fade-in">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={onExit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-semibold text-slate-600 hover:bg-slate-200/70 dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            返回生词本
-          </button>
-          <span className="text-[12.5px] text-slate-500 dark:text-zinc-400">{scopeLabel}</span>
-        </div>
-
-        <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-10 text-center shadow-sm">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-4">
-            <Check className="w-7 h-7" />
-          </div>
-          <h3 className="text-[20px] font-bold tracking-tight">本轮生词速刷完成！</h3>
-          <p className="mt-1.5 text-[13.5px] text-slate-500 dark:text-zinc-400">
-            每次结合真实视频原句做主动回忆，记忆留存率比死记词表高得多。
-          </p>
-
-          <div className="mt-6 max-w-md mx-auto grid grid-cols-3 gap-3">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-white/[0.04] border border-slate-200/70 dark:border-white/[0.07]">
-              <div className="text-[11.5px] text-slate-500 dark:text-zinc-400">本轮刷词</div>
-              <div className="mt-1 text-[20px] font-bold font-mono">{reviewedCount}</div>
-            </div>
-            <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/70 dark:border-emerald-500/20">
-              <div className="text-[11.5px] text-emerald-700 dark:text-emerald-300">新标熟出清</div>
-              <div className="mt-1 text-[20px] font-bold font-mono text-emerald-700 dark:text-emerald-300">
-                {masteredCount}
-              </div>
-            </div>
-            <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-500/10 border border-amber-200/70 dark:border-amber-500/20">
-              <div className="text-[11.5px] text-amber-700 dark:text-amber-300">重刷巩固</div>
-              <div className="mt-1 text-[20px] font-bold font-mono text-amber-700 dark:text-amber-300">
-                {repeatedCount}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-7 flex items-center justify-center gap-3 flex-wrap">
-            {remainingWordsCount > 0 && (
-              <button
-                type="button"
-                onClick={() => handleRestart(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-[13px] font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
-              >
-                <Shuffle className="w-4 h-4" />
-                随机再刷剩余 {remainingWordsCount} 词
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onExit}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-[13px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-white/[0.08] dark:hover:bg-white/[0.14] dark:text-zinc-100 transition-colors"
-            >
-              返回生词本列表
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   }
-
-  const progressPct = Math.round(((cursor + 1) / Math.max(1, queue.length)) * 100);
-  const segs = activeCtx?.sentence
-    ? splitHighlightedSentence(activeCtx.sentence, current.lemma, current.lemma)
-    : [];
-  const activeAiMeaning = activeCtx?.aiMeaning || current.aiMeaning;
-
-  return (
-    <div className="space-y-4 animate-fade-in">
-      {/* Top Toolbar */}
-      <div className="flex items-center justify-between gap-3 flex-wrap">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onExit}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[13px] font-semibold text-slate-600 hover:bg-slate-200/70 dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            返回列表
-          </button>
-          <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-slate-500 dark:text-zinc-400">
-            <Layers className="w-3.5 h-3.5 text-rose-500" />
-            {scopeLabel}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <button
-            type="button"
-            onClick={() => setShowSentenceHint((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${
-              showSentenceHint
-                ? 'bg-white text-slate-700 border-slate-200 dark:bg-white/[0.06] dark:text-zinc-200 dark:border-white/10'
-                : 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30'
-            }`}
-          >
-            {showSentenceHint ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            {showSentenceHint ? '显示原句线索' : '纯词盲测'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAutoAudio((v) => !v)}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium border transition-colors ${
-              autoAudio
-                ? 'bg-rose-50 text-rose-600 border-rose-200 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30'
-                : 'bg-white text-slate-600 border-slate-200 dark:bg-white/[0.06] dark:text-zinc-300 dark:border-white/10'
-            }`}
-          >
-            <Volume2 className="w-3.5 h-3.5" />
-            自动朗读
-          </button>
-
-          <button
-            type="button"
-            onClick={handleShuffleRemaining}
-            title="随机打乱剩余卡片顺序"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-white text-slate-600 border border-slate-200 hover:border-slate-300 dark:bg-white/[0.06] dark:text-zinc-300 dark:border-white/10 transition-colors"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
-            打乱顺序
-          </button>
-        </div>
-      </div>
-
-      {/* Progress Bar */}
-      <div className="space-y-1.5">
-        <div className="flex items-center justify-between text-[12px] text-slate-500 dark:text-zinc-400">
-          <span>
-            进度 <strong className="text-slate-900 dark:text-white">{cursor + 1}</strong> /{' '}
-            {queue.length}
-            {masteredCount > 0 && (
-              <span className="ml-2 text-emerald-600 dark:text-emerald-400">
-                · 已标熟 {masteredCount}
-              </span>
-            )}
-            {repeatedCount > 0 && (
-              <span className="ml-2 text-amber-600 dark:text-amber-400">
-                · 待重刷 {repeatedCount}
-              </span>
-            )}
-          </span>
-          <span className="font-mono">{progressPct}%</span>
-        </div>
-        <div className="h-2 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
-          <div
-            className="h-full bg-gradient-to-r from-rose-500 to-violet-500 rounded-full transition-all duration-300"
-            style={{ width: `${progressPct}%` }}
-          />
-        </div>
-      </div>
-
-      {/* Main Flashcard */}
-      <div className="rounded-3xl bg-white dark:bg-[#17171c] border border-slate-200/90 dark:border-white/[0.09] p-6 sm:p-8 shadow-sm">
-        {/* Top Meta Badges */}
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2 flex-wrap">
-            <ExamTagBadges tags={current.tags} max={4} />
-            {current.encounterCount > 1 && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-violet-50 text-violet-700 border border-violet-200/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25">
-                <Film className="w-3 h-3" />
-                出现于 {current.encounterCount} 个视频
-              </span>
-            )}
-          </div>
-
-          {orderedContexts.length > 1 && (
-            <button
-              type="button"
-              onClick={() => setContextCursor((c) => (c + 1) % orderedContexts.length)}
-              className="text-[11.5px] font-semibold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/[0.07] dark:text-zinc-300 dark:hover:bg-white/[0.12] transition-colors"
-            >
-              切换原视频语境 ({(contextCursor % orderedContexts.length) + 1}/{orderedContexts.length})
-            </button>
-          )}
-        </div>
-
-        {/* Center Word + Phonetic + Audio */}
-        <div className="my-7 text-center">
-          <div className="text-[36px] sm:text-[40px] font-extrabold tracking-tight text-slate-950 dark:text-white leading-tight">
-            {current.lemma}
-          </div>
-          <div className="mt-2.5 flex items-center justify-center gap-2.5">
-            {current.phonetic && (
-              <span className="font-mono text-[15px] text-slate-500 dark:text-zinc-400">
-                /{current.phonetic}/
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={() => playPronunciation(current.lemma, accent)}
-              title="播放发音 (快捷键 R)"
-              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12.5px] font-semibold bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 transition-colors"
-            >
-              <Volume2 className="w-4 h-4" />
-              {accent === 'uk' ? '英音朗读' : '美音朗读'}
-            </button>
-          </div>
-        </div>
-
-        {/* Context Sentence Clue (visible on front if enabled, or always visible once revealed) */}
-        {activeCtx && activeCtx.sentence && (showSentenceHint || revealed) && (
-          <div className="rounded-2xl px-4 py-3 bg-slate-50 dark:bg-black/30 border border-slate-200/70 dark:border-white/[0.06] text-[14px] leading-relaxed text-slate-700 dark:text-zinc-200">
-            <div>
-              {segs.map((s, idx) =>
-                s.highlighted ? (
-                  <span
-                    key={idx}
-                    className="font-semibold text-rose-600 dark:text-rose-300 bg-rose-100/80 dark:bg-rose-500/20 px-1 rounded"
-                  >
-                    {s.text}
-                  </span>
-                ) : (
-                  <React.Fragment key={idx}>{s.text}</React.Fragment>
-                ),
-              )}
-            </div>
-            {revealed && activeCtx.videoId && (
-              <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-white/[0.06] flex items-center justify-between text-[12px]">
-                <a
-                  href={buildVideoTimestampUrl(activeCtx.videoId, activeCtx.timestampSec)}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 hover:underline font-medium truncate max-w-[85%]"
-                >
-                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{activeCtx.videoTitle}</span>
-                  <span className="font-mono shrink-0 px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-[11px]">
-                    {formatTimestamp(activeCtx.timestampSec * 1000)}
-                  </span>
-                </a>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Reveal / Answer Area */}
-        <div className="mt-4">
-          {revealed ? (
-            <div className="animate-fade-in rounded-2xl p-4 bg-gradient-to-br from-slate-50 to-white dark:from-white/[0.05] dark:to-white/[0.02] border border-slate-200/90 dark:border-white/[0.09] space-y-1.5">
-              {activeAiMeaning && (
-                <div className="flex items-center gap-1.5 text-[15px] font-bold text-violet-700 dark:text-violet-300">
-                  <Sparkles className="w-4 h-4 shrink-0" />
-                  <span>{activeAiMeaning}</span>
-                </div>
-              )}
-              <div className="text-[15.5px] font-semibold text-slate-900 dark:text-zinc-100 leading-relaxed">
-                {current.translation}
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleReveal}
-              className="w-full py-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-white/15 text-[14px] font-semibold text-slate-600 dark:text-zinc-300 hover:border-rose-400 hover:text-rose-600 dark:hover:border-rose-400/60 dark:hover:text-rose-300 flex items-center justify-center gap-2 transition-colors"
-            >
-              <Eye className="w-4 h-4" />
-              点击显示释义并朗读
-              <kbd className="ml-1 px-1.5 py-0.5 text-[11px] font-mono rounded bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-zinc-400">
-                Space
-              </kbd>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Bottom 3-Action Bar */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <button
-          type="button"
-          onClick={handleRepeatLater}
-          className="py-3 px-4 rounded-2xl border border-amber-300/80 bg-amber-50/80 hover:bg-amber-100/90 text-amber-800 dark:bg-amber-500/15 dark:border-amber-500/30 dark:text-amber-200 dark:hover:bg-amber-500/25 font-semibold text-[13.5px] flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <RotateCcw className="w-4 h-4" />
-          不熟，稍后再考
-          <kbd className="ml-1 px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-amber-200/60 dark:bg-black/25">
-            1
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleKeepNext}
-          className="py-3 px-4 rounded-2xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-800 dark:bg-[#1b1b22] dark:border-white/10 dark:text-zinc-100 dark:hover:bg-white/[0.08] font-semibold text-[13.5px] flex items-center justify-center gap-1.5 transition-colors"
-        >
-          保留生词，下一张
-          <ChevronRight className="w-4 h-4" />
-          <kbd className="ml-0.5 px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-zinc-400">
-            2
-          </kbd>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void handleMaster()}
-          className="py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-[13.5px] shadow-sm flex items-center justify-center gap-1.5 transition-colors"
-        >
-          <Check className="w-4 h-4" />
-          已掌握，标熟移出
-          <kbd className="ml-1 px-1.5 py-0.5 text-[10.5px] font-mono rounded bg-white/20 text-white">
-            3
-          </kbd>
-        </button>
-      </div>
-
-      {/* Subtle Keyboard Shortcut Footer */}
-      <div className="text-center text-[11.5px] text-slate-400 dark:text-zinc-500">
-        快捷键：<kbd className="font-mono">Space</kbd> 翻面 · <kbd className="font-mono">R</kbd> 朗读 ·{' '}
-        <kbd className="font-mono">1 / ←</kbd> 稍后再考 · <kbd className="font-mono">2 / →</kbd> 下一张 ·{' '}
-        <kbd className="font-mono">3 / Enter</kbd> 标熟 · <kbd className="font-mono">Esc</kbd> 退出
+  function reveal() {
+    setRevealed(true);
+    if (mode !== 'listen') say();
+  }
+  async function playClip() {
+    if (!ctx?.videoId) return;
+    const startMs = ctx.cueStartMs ?? Math.max(0, ctx.timestampSec * 1000 - 1200);
+    const endMs = ctx.cueEndMs ?? startMs + 6000;
+    setStatus('正在定位原句…');
+    try {
+      const result = await browser.runtime.sendMessage({
+        type: 'TUBELEX_PLAY_CLIP', videoId: ctx.videoId, startMs, endMs, rate, repeat,
+      }) as { ok: boolean; error?: string } | undefined;
+      setStatus(result?.ok ? '已在视频页定位原句' : result?.error || '原声暂不可用，请打开原片重试');
+    } catch {
+      setStatus('暂时无法播放，请打开原片重试');
+    }
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      const target = e.target as HTMLElement;
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey || busy) return;
+      if (e.key === 'Escape') { onExit(); return; }
+      if (!item || ['INPUT','TEXTAREA','SELECT'].includes(target?.tagName)) return;
+      if (['BUTTON','A'].includes(target?.tagName) && e.key === 'Enter') return;
+      if (e.code === 'Space') revealed ? say() : reveal();
+      else if (e.key.toLowerCase() === 'r') mode === 'listen' ? void playClip() : say();
+      else if (e.key === 'ArrowRight') void assess('skip');
+      else if (e.key === 'Enter') void assess('master');
+      else if (e.key === 'ArrowLeft') void assess('again');
+      else if (revealed && /^[1-4]$/.test(e.key)) void assess(grades[Number(e.key) - 1]!);
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  });
+  const remaining = words.filter(w => !mastered.has(w.lemma));
+  if (!item) return (
+    <div className={card + ' text-center space-y-4'}>
+      <Check className="mx-auto w-8 h-8 text-emerald-500" />
+      <h2 className="font-bold text-xl">本轮练习完成</h2>
+      <p>浏览 {cursor} 次 · 重考 {forgotten} 次 · 标熟 {mastered.size} 项</p>
+      <div className="flex flex-wrap gap-3 justify-center">
+        <button className={primary} onClick={onExit}>返回</button>
+        {remaining.length > 0 && [false, true].map(random => (
+          <button key={String(random)} className={control} onClick={() => {
+            setQueue(random ? shuffle(remaining) : [...remaining]);
+            setCursor(0); setForgotten(0); setMastered(new Set()); reset();
+          }}>{random ? '随机再刷' : '顺序再刷'}</button>
+        ))}
       </div>
     </div>
   );
-};
+
+  return (
+    <section className="space-y-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={control} disabled={busy} onClick={onExit}><ArrowLeft size={14}/>返回</button>
+        <h2 className="font-semibold flex-1">{scopeLabel}</h2>
+        <button className={control} disabled={busy || cursor + 1 >= queue.length} onClick={() => {
+          setQueue([...queue.slice(0, cursor), ...shuffle(queue.slice(cursor))]); reset();
+        }}><Shuffle size={14}/>打乱剩余</button>
+      </div>
+      <div className={card + ' space-y-5'}>
+        <div className="flex items-center gap-2 flex-wrap">
+          {(Object.keys(modes) as Mode[]).map(m => <button key={m} aria-pressed={mode === m}
+            onClick={() => { setMode(m); reset(); }}
+            className={mode === m ? 'px-3 py-2 rounded-lg text-xs font-semibold text-white bg-slate-900 dark:text-slate-900 dark:bg-white' : control}>
+            {modes[m]}</button>)}
+          <span className="ml-auto font-mono text-xs">{cursor + 1} / {queue.length}</span>
+        </div>
+        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-white/10">
+          <div className="h-full rounded-full bg-rose-500 transition-all" style={{ width: progress + '%' }} />
+        </div>
+        <div className="text-center space-y-4 py-3">
+          {showWord && <>
+            <div className="flex justify-center gap-3 items-center flex-wrap">
+              <h3 className="text-3xl font-bold tracking-tight">{item.lemma}</h3>
+              <button className={control} title="听词典读音 (R)" onClick={say}><Volume2 size={17}/></button>
+            </div>
+            {item.phonetic && <p className="text-slate-500 dark:text-zinc-400">/{item.phonetic}/</p>}
+            <div className="flex justify-center"><ExamTagBadges tags={item.tags} /></div>
+          </>}
+          {!showWord && mode === 'listen' && <h3 className="text-xl font-semibold">听原句，回忆{item.lemma.includes(' ') ? '短语' : '单词'}</h3>}
+          {(mode === 'zh' || revealed || mode === 'cloze' || (mode === 'listen' && hint)) &&
+            <div className="text-lg font-semibold leading-relaxed">{meaning}</div>}
+          {revealed && ctx?.aiMeaning && <p>{item.translation}</p>}
+          {!!ctx?.sentence && (revealed || (hint && mode === 'en') || (mode === 'cloze' && canHide) || (mode === 'zh' && hint && canHide)) &&
+            <blockquote className="rounded-xl bg-slate-50 dark:bg-black/25 px-4 py-4 text-base leading-loose">
+              {segments.map((s, i) => s.highlighted
+                ? <mark key={i} className="bg-transparent text-rose-600 dark:text-rose-300 font-bold">{showWord ? s.text : ' ____ '}</mark>
+                : <span key={i}>{s.text}</span>)}
+            </blockquote>}
+          {!revealed && mode === 'cloze' && !canHide && <p>旧例句缺少准确位置，请根据释义回忆。</p>}
+          {!showWord && <input className="rounded-lg border dark:border-white/15 bg-transparent px-3 py-2 max-w-full"
+            value={guess} onChange={e => setGuess(e.target.value)} placeholder="输入答案（可选），回车核对"
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); reveal(); } }} />}
+          {revealed && guess && <div>你的回答 <b>{guess}</b> · 原句用法 <b>{answer}</b></div>}
+          {ctx?.videoId && <>
+            <div className="flex flex-wrap justify-center gap-2">
+              <button onClick={playClip} className={control}><Headphones size={15}/>播放原句</button>
+              <select aria-label="播放速度" value={rate} className={control} onChange={e => setRate(+e.target.value)}>
+                {[0.5,0.75,1,1.25,1.5].map(n => <option value={n} key={n}>{n}×</option>)}
+              </select>
+              <select aria-label="播放次数" value={repeat} className={control} onChange={e => setRepeat(+e.target.value)}>
+                {[1,2,3,5].map(n => <option value={n} key={n}>{n} 遍</option>)}
+              </select>
+              {contexts.length > 1 && <button className={control} onClick={() => {
+                setContextIndex((contextIndex + 1) % contexts.length);
+                setGuess(''); setStatus('');
+              }}>换例句 {contextIndex+1} / {contexts.length}</button>}
+            </div>
+            <a href={buildVideoTimestampUrl(ctx.videoId, ctx.timestampSec)} target="_blank" rel="noopener noreferrer"
+               className="block truncate text-xs text-slate-500 dark:text-zinc-400 hover:underline">
+              {formatTimestamp(ctx.timestampSec*1000)} · {ctx.videoTitle}
+            </a>
+          </>}
+          {mode === 'listen' && !ctx?.videoId && <button onClick={say} className={control}>没有原片，听词典发音</button>}
+          {status && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{status}</p>}
+        </div>
+        {!revealed ? <button onClick={reveal} className={primary+' w-full'}>查看答案 · 空格</button> :
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {grades.map((g,i) => <button disabled={busy} key={g} onClick={() => assess(g)}
+              className={'p-3 rounded-xl font-semibold hover:brightness-95 ' + colors[g]}>
+              {i + 1} · {labels[g]}</button>)}
+          </div>}
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label><input type="checkbox" checked={hint} onChange={() => setHint(!hint)}/> 提示</label>
+          <label><input type="checkbox" checked={auto} onChange={() => setAuto(!auto)}/> 英译中自动发音</label>
+          <button className={control+' ml-auto'} disabled={busy} onClick={() => assess('skip')}>跳过</button>
+          <button className={control} disabled={busy} onClick={() => assess('master')}>标熟归档</button>
+        </div>
+      </div>
+      <p className="text-xs text-center text-slate-500 dark:text-zinc-400 leading-6">
+        空格翻卡 · R 重听 · 1–4 自评 · ← 重考 · → 跳过 · Enter 标熟 · Esc 返回<br/>
+        首次复习按难度安排在明天、3 天或 7 天后。忘记的词本轮还会出现。
+      </p>
+    </section>
+  );
+}

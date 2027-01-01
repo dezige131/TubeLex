@@ -3,6 +3,8 @@ import { browser } from 'wxt/browser';
 import {
   ArrowUpDown,
   BookMarked,
+  CalendarDays,
+  ChartNoAxesCombined,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -39,6 +41,9 @@ import { AppearanceCustomizer } from '../../components/AppearanceCustomizer';
 import { ExamTagBadges } from '../../components/Badge';
 import { SelectField } from '../../components/ui/SelectField';
 import { WordbookReview } from '../../components/WordbookReview';
+import { BackupPreview, type ImportState } from './BackupPreview';
+import { StudyOverview } from './StudyOverview';
+import { StudySettings } from './StudySettings';
 import { testAIConnection } from '../../lib/ai';
 import { playPronunciation } from '../../lib/audio';
 import {
@@ -55,6 +60,15 @@ import {
   splitHighlightedSentence,
 } from '../../lib/format';
 import {
+  dailyPlan,
+  deleteRecoverySnapshot,
+  dumpLearning,
+  readRecoverySnapshot,
+  schedules,
+  studyDay,
+  type LearningData,
+} from '../../lib/learning';
+import {
   clearDiagnosticLogs,
   getDiagnosticLogs,
   initExtensionLogging,
@@ -69,7 +83,9 @@ import {
   getKnownWords,
   getSavedWords,
   getSettings,
+  onStorageChanges,
   pickPrimaryContext,
+  previewBackup,
   removeKnownWord,
   removeSavedWord,
   removeSavedWordContext,
@@ -77,7 +93,6 @@ import {
   updateSettings,
 } from '../../lib/storage';
 import type {
-  BackupPayload,
   DiagnosticLogEntry,
   ExamTag,
   LogLevel,
@@ -85,9 +100,29 @@ import type {
   ThemePreference,
   UserSettings,
 } from '../../lib/types';
-import { buildVideoTimestampUrl } from '../../lib/video-url';
+import { buildVideoTimestampUrl, parseBilibiliVideoId } from '../../lib/video-url';
 
-type OptionsTab = 'wordbook' | 'known' | 'settings' | 'appearance' | 'ai' | 'backup';
+const OPTIONS_TABS = [
+  'overview',
+  'review',
+  'wordbook',
+  'known',
+  'settings',
+  'appearance',
+  'ai',
+  'backup',
+] as const;
+type OptionsTab = (typeof OPTIONS_TABS)[number];
+
+function parseRoute(): { tab: OptionsTab; video: string } {
+  const hash = window.location.hash.slice(1).replace(/^video%3D/i, 'video=');
+  const id = new URLSearchParams(hash).get('video') ?? '';
+  const validVideo = Boolean(id && (/^[a-zA-Z0-9_-]+$/.test(id) || parseBilibiliVideoId(id)));
+  const tab: OptionsTab = validVideo
+    ? 'wordbook'
+    : (OPTIONS_TABS.find((k) => k === hash) ?? 'overview');
+  return { tab, video: validVideo ? id : 'all' };
+}
 type WordbookTagFilter = 'all' | 'untagged' | ExamTag;
 type WordbookSort = 'recent' | 'encounters' | 'alpha';
 
@@ -120,12 +155,18 @@ function downloadTextFile(filename: string, content: string, mime = 'text/plain;
 }
 
 export default function OptionsApp() {
-  const initialHash = window.location.hash.replace('#', '') as OptionsTab;
-  const [tab, setTab] = useState<OptionsTab>(
-    ['wordbook', 'known', 'settings', 'appearance', 'ai', 'backup'].includes(initialHash)
-      ? initialHash
-      : 'wordbook',
-  );
+  const [tab, setTab] = useState<OptionsTab>(() => parseRoute().tab);
+  const [learning, setLearning] = useState<LearningData>({ events: [], exposures: [] });
+  const [today, setToday] = useState(() => studyDay());
+  const [studyLoaded, setStudyLoaded] = useState(false);
+  const [backup, setBackup] = useState<ImportState>();
+  const [restoring, setRestoring] = useState(false);
+  const [recoveryDate, setRecoveryDate] = useState('');
+  const [review, setReview] = useState<{
+    words: SavedWordRecord[];
+    label: string;
+    videoId?: string;
+  }>();
   const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
   const [savedWords, setSavedWords] = useState<SavedWordRecord[]>([]);
   const [knownWords, setKnownWords] = useState<string[]>([]);
@@ -135,12 +176,20 @@ export default function OptionsApp() {
   // Wordbook & Known search/filter/sort state
   const [wordbookQuery, setWordbookQuery] = useState('');
   const [wordbookTagFilter, setWordbookTagFilter] = useState<WordbookTagFilter>('all');
-  const [wordbookVideoFilter, setWordbookVideoFilter] = useState<string>('all');
+  const [wordbookVideoFilter, setWordbookVideoFilter] = useState<string>(() => parseRoute().video);
+  const [wordbookKindFilter, setWordbookKindFilter] = useState<'all' | 'word' | 'phrase'>('all');
   const [wordbookSort, setWordbookSort] = useState<WordbookSort>('recent');
-  const [wordbookReviewing, setWordbookReviewing] = useState(false);
   const [expandedLemmas, setExpandedLemmas] = useState<Set<string>>(() => new Set());
   const [knownQuery, setKnownQuery] = useState('');
   const [knownBatchInput, setKnownBatchInput] = useState('');
+  const [batchPhrases, setBatchPhrases] = useState(false);
+
+  const knownSet = useMemo(() => new Set(knownWords), [knownWords]);
+  const states = useMemo(() => schedules(learning.events), [learning]);
+  const plan = useMemo(
+    () => dailyPlan(savedWords, knownSet, states, settings.dailyNewLimit, today),
+    [savedWords, knownSet, states, settings.dailyNewLimit, today],
+  );
 
   // AI form local state
   const [aiDraft, setAiDraft] = useState(DEFAULT_SETTINGS.ai);
@@ -167,6 +216,17 @@ export default function OptionsApp() {
     }
   };
 
+  const loadStudy = async () => {
+    setToday(studyDay());
+    try {
+      setLearning(await dumpLearning());
+      setStudyLoaded(true);
+    } catch {
+      setStudyLoaded(false);
+      showToast('读取学习记录失败，请重试');
+    }
+  };
+
   const reloadAll = async () => {
     const [s, saved, known] = await Promise.all([
       getSettings(),
@@ -178,18 +238,49 @@ export default function OptionsApp() {
     setSavedWords(saved);
     setKnownWords(Array.from(known).sort());
     setIsDark(resolveSystemDarkTheme(s.theme));
+    await loadStudy();
   };
 
   useEffect(() => {
     void initExtensionLogging('options');
     void reloadAll();
+    const unsubStorage = onStorageChanges({
+      onSettings: (s) => {
+        setSettings(s);
+        setAiDraft(s.ai);
+      },
+      onSavedWords: (saved) => setSavedWords(saved),
+      onKnownWords: (known) => setKnownWords(Array.from(known).sort()),
+    });
+    const onHash = () => {
+      const next = parseRoute();
+      setTab(next.tab);
+      setReview(undefined);
+      if (next.video !== 'all') setWordbookVideoFilter(next.video);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => {
+      unsubStorage();
+      window.removeEventListener('hashchange', onHash);
+    };
   }, []);
 
   useEffect(() => {
-    if (tab === 'backup') {
-      void refreshDiagLogs();
-    }
-  }, [tab]);
+    if (tab !== 'backup') return;
+    void refreshDiagLogs();
+    if (restoring) return;
+    let cancelled = false;
+    void readRecoverySnapshot()
+      .then((value) => {
+        if (!cancelled) setRecoveryDate(value?.exportedAt ?? '');
+      })
+      .catch(() => {
+        if (!cancelled) showToast('读取恢复副本失败');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, restoring]);
 
   useEffect(() => {
     setIsDark(resolveSystemDarkTheme(settings.theme));
@@ -284,6 +375,10 @@ export default function OptionsApp() {
     const coreTags: ExamTag[] = ['cet4', 'cet6', 'ky', 'ielts', 'toefl', 'gre'];
 
     const list = videoScopedSaved.filter((w) => {
+      // Kind filter (word vs phrase)
+      if (wordbookKindFilter === 'word' && w.lemma.includes(' ')) return false;
+      if (wordbookKindFilter === 'phrase' && !w.lemma.includes(' ')) return false;
+
       // Tag filter
       if (wordbookTagFilter === 'untagged') {
         if (w.tags.some((t) => coreTags.includes(t))) return false;
@@ -317,9 +412,10 @@ export default function OptionsApp() {
       sorted.sort((a, b) => b.savedAt - a.savedAt);
     }
     return sorted;
-  }, [videoScopedSaved, wordbookTagFilter, wordbookQuery, wordbookSort]);
+  }, [videoScopedSaved, wordbookKindFilter, wordbookTagFilter, wordbookQuery, wordbookSort]);
 
   const hasActiveWordbookFilter =
+    wordbookKindFilter !== 'all' ||
     wordbookTagFilter !== 'all' ||
     wordbookVideoFilter !== 'all' ||
     wordbookQuery.trim().length > 0;
@@ -361,11 +457,11 @@ export default function OptionsApp() {
 
   const handleBatchAddKnown = async () => {
     const tokens = knownBatchInput
-      .split(/[\s,，;；\n]+/)
-      .map((s) => s.trim().toLowerCase())
-      .filter((s) => /^[a-z]{2,24}$/.test(s));
+      .split(batchPhrases ? /[,，;；\n]+/ : /[\s,，;；\n]+/)
+      .map((s) => s.trim().toLowerCase().replace(/\s+/g, ' '))
+      .filter((s) => s.length >= 2 && s.length <= 160 && /^[a-z]+(?:[’' .-][a-z]+)*$/.test(s));
     if (tokens.length === 0) {
-      showToast('请输入有效的英文单词（以空格、逗号或换行分隔）');
+      showToast('请输入有效的英文单词或短语');
       return;
     }
     const next = await addKnownWords(tokens);
@@ -439,22 +535,52 @@ export default function OptionsApp() {
       JSON.stringify(payload, null, 2),
       'application/json;charset=utf-8',
     );
-    showToast('已导出全量 JSON 备份文件');
+    showToast('已导出全量 JSON 备份（已自动排除 API Key）');
   };
 
   const handleImportJSON = async (file: File) => {
+    setBackup(undefined);
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as BackupPayload;
-      await restoreBackupPayload(parsed);
-      await reloadAll();
-      showToast('备份数据已成功恢复！');
+      const payload: unknown = JSON.parse(await file.text());
+      const summary = await previewBackup(payload);
+      setBackup({ name: file.name, payload, summary });
     } catch (err) {
       showToast(err instanceof Error ? err.message : '导入失败：文件格式无效');
     }
   };
 
+  const previewRecovery = async () => {
+    try {
+      const payload = await readRecoverySnapshot();
+      if (!payload) {
+        setRecoveryDate('');
+        return;
+      }
+      const summary = await previewBackup(payload);
+      setBackup({ name: '上次导入前的本机副本', payload, summary });
+    } catch {
+      showToast('无法读取本机恢复副本');
+    }
+  };
+
+  const applyBackup = async (mode: 'merge' | 'replace') => {
+    if (!backup || restoring) return;
+    setRestoring(true);
+    try {
+      await restoreBackupPayload(backup.payload, mode);
+      setBackup(undefined);
+      await reloadAll();
+      showToast(mode === 'replace' ? '已覆盖恢复备份数据，并保留导入前副本' : '已合并恢复备份数据');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢复失败，未更改本机记录');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const navItems: { id: OptionsTab; label: string; icon: React.FC<any>; badge?: number }[] = [
+    { id: 'overview', label: '学习概览', icon: ChartNoAxesCombined },
+    { id: 'review', label: '每日复习', icon: CalendarDays, badge: plan.pending.length },
     { id: 'wordbook', label: '收藏生词本', icon: BookMarked, badge: savedWords.length },
     { id: 'known', label: '已掌握熟词', icon: CheckCircle2, badge: knownWords.length },
     { id: 'settings', label: '筛选与显示', icon: Sliders },
@@ -527,7 +653,7 @@ export default function OptionsApp() {
                   type="button"
                   onClick={() => {
                     setTab(item.id);
-                    if (item.id !== 'wordbook') setWordbookReviewing(false);
+                    setReview(undefined);
                     window.location.hash = item.id;
                   }}
                   className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-[13.5px] font-semibold transition-all ${
@@ -558,37 +684,56 @@ export default function OptionsApp() {
 
           {/* Right Main Pane */}
           <main className="w-full md:flex-1 min-w-0 flex flex-col space-y-5">
-            {/* TAB 1: WORDBOOK */}
-            {tab === 'wordbook' && wordbookReviewing && (
+            {/* ACTIVE REVIEW SESSION */}
+            {review && (
               <WordbookReview
-                words={filteredSaved}
-                preferredVideoId={
-                  wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined
-                }
+                words={review.words}
+                preferredVideoId={review.videoId}
                 accent={settings.accent}
-                scopeLabel={(() => {
-                  const parts: string[] = [];
-                  if (wordbookVideoFilter !== 'all') {
-                    const vid = videoFilterOptions.find((v) => v.videoId === wordbookVideoFilter);
-                    if (vid) {
-                      parts.push(
-                        vid.title.length > 22 ? `${vid.title.slice(0, 22)}…` : vid.title,
-                      );
-                    }
-                  }
-                  if (wordbookTagFilter !== 'all') {
-                    const tagOpt = WORDBOOK_TAG_FILTERS.find((t) => t.id === wordbookTagFilter);
-                    if (tagOpt) parts.push(tagOpt.label);
-                  }
-                  const scopeName = parts.length > 0 ? parts.join(' · ') : '全部收藏生词';
-                  return `${scopeName}（共 ${filteredSaved.length} 词）`;
-                })()}
+                scopeLabel={review.label}
                 onMasterWord={handleMasterSavedWord}
-                onExit={() => setWordbookReviewing(false)}
+                onExit={() => {
+                  setReview(undefined);
+                  void loadStudy();
+                }}
               />
             )}
 
-            {tab === 'wordbook' && !wordbookReviewing && (
+            {/* TAB 0: STUDY OVERVIEW & DAILY REVIEW */}
+            {!review && (tab === 'overview' || tab === 'review') && (
+              <>
+                {!studyLoaded && (
+                  <div className="rounded-xl px-4 py-2.5 bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-500/25 flex items-center justify-between gap-2 text-[12.5px] text-amber-800 dark:text-amber-200">
+                    <span>学习记录尚未加载完成或读取失败</span>
+                    <button
+                      type="button"
+                      onClick={() => void loadStudy()}
+                      className="font-semibold underline"
+                    >
+                      重试读取
+                    </button>
+                  </div>
+                )}
+                <StudyOverview
+                  reviewOnly={tab === 'review'}
+                  learning={learning}
+                  saved={savedWords}
+                  known={knownSet}
+                  states={states}
+                  limit={settings.dailyNewLimit}
+                  today={today}
+                  onStart={(words, label) => setReview({ words, label })}
+                  onOpen={(nextTab) => {
+                    const target = OPTIONS_TABS.find((k) => k === nextTab) ?? 'overview';
+                    setTab(target);
+                    window.location.hash = target;
+                  }}
+                />
+              </>
+            )}
+
+            {/* TAB 1: WORDBOOK */}
+            {!review && tab === 'wordbook' && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -601,7 +746,34 @@ export default function OptionsApp() {
                     <button
                       type="button"
                       disabled={filteredSaved.length === 0}
-                      onClick={() => setWordbookReviewing(true)}
+                      onClick={() => {
+                        const parts: string[] = [];
+                        if (wordbookVideoFilter !== 'all') {
+                          const vid = videoFilterOptions.find(
+                            (v) => v.videoId === wordbookVideoFilter,
+                          );
+                          if (vid) {
+                            parts.push(
+                              vid.title.length > 22 ? `${vid.title.slice(0, 22)}…` : vid.title,
+                            );
+                          }
+                        }
+                        if (wordbookTagFilter !== 'all') {
+                          const tagOpt = WORDBOOK_TAG_FILTERS.find(
+                            (t) => t.id === wordbookTagFilter,
+                          );
+                          if (tagOpt) parts.push(tagOpt.label);
+                        }
+                        if (wordbookKindFilter === 'word') parts.push('单词');
+                        if (wordbookKindFilter === 'phrase') parts.push('短语');
+                        const scopeName = parts.length > 0 ? parts.join(' · ') : '全部收藏生词';
+                        setReview({
+                          words: filteredSaved,
+                          label: `${scopeName}（共 ${filteredSaved.length} 项）`,
+                          videoId:
+                            wordbookVideoFilter !== 'all' ? wordbookVideoFilter : undefined,
+                        });
+                      }}
                       className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-[12.5px] font-semibold bg-gradient-to-r from-rose-500 to-violet-600 hover:from-rose-600 hover:to-violet-700 text-white shadow-sm disabled:opacity-40 transition-all"
                     >
                       <Layers className="w-3.5 h-3.5" />
@@ -717,9 +889,31 @@ export default function OptionsApp() {
                     </div>
                   </div>
 
-                  {/* Row 2: Exam tag pills + active filter summary */}
+                  {/* Row 2: Kind filter + Exam tag pills + active filter summary */}
                   <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
                     <div className="flex items-center gap-1.5 flex-wrap">
+                      <div className="inline-flex rounded-lg p-0.5 bg-slate-100 dark:bg-white/[0.06] mr-1">
+                        {(
+                          [
+                            { id: 'all', label: '全部' },
+                            { id: 'word', label: '单词' },
+                            { id: 'phrase', label: '短语' },
+                          ] as const
+                        ).map((k) => (
+                          <button
+                            key={k.id}
+                            type="button"
+                            onClick={() => setWordbookKindFilter(k.id)}
+                            className={`px-2 py-0.5 rounded-md text-[11.5px] font-semibold transition-all ${
+                              wordbookKindFilter === k.id
+                                ? 'bg-white text-slate-900 shadow-sm dark:bg-[#26262f] dark:text-white'
+                                : 'text-slate-500 dark:text-zinc-400'
+                            }`}
+                          >
+                            {k.label}
+                          </button>
+                        ))}
+                      </div>
                       <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-slate-400 dark:text-zinc-500 mr-0.5">
                         <Filter className="w-3 h-3" />
                         考纲:
@@ -758,6 +952,7 @@ export default function OptionsApp() {
                         type="button"
                         onClick={() => {
                           setWordbookQuery('');
+                          setWordbookKindFilter('all');
                           setWordbookTagFilter('all');
                           setWordbookVideoFilter('all');
                         }}
@@ -794,7 +989,12 @@ export default function OptionsApp() {
                       const isExpanded = expandedLemmas.has(w.lemma);
                       const activeAiMeaning = primaryCtx?.aiMeaning || w.aiMeaning;
                       const segs = primaryCtx?.sentence
-                        ? splitHighlightedSentence(primaryCtx.sentence, w.lemma, w.lemma)
+                        ? splitHighlightedSentence(
+                            primaryCtx.sentence,
+                            primaryCtx.surface || w.lemma,
+                            w.lemma,
+                            primaryCtx.spans,
+                          )
                         : [];
 
                       return (
@@ -808,6 +1008,11 @@ export default function OptionsApp() {
                                 <span className="text-[18px] font-bold tracking-tight">
                                   {w.lemma}
                                 </span>
+                                {w.lemma.includes(' ') && (
+                                  <span className="px-1.5 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300">
+                                    短语
+                                  </span>
+                                )}
                                 {w.phonetic && (
                                   <span className="font-mono text-[13px] text-slate-500 dark:text-zinc-400">
                                     /{w.phonetic}/
@@ -937,8 +1142,9 @@ export default function OptionsApp() {
                               {otherContexts.map((ctx) => {
                                 const ctxSegs = splitHighlightedSentence(
                                   ctx.sentence,
+                                  ctx.surface || w.lemma,
                                   w.lemma,
-                                  w.lemma,
+                                  ctx.spans,
                                 );
                                 return (
                                   <div
@@ -1008,26 +1214,41 @@ export default function OptionsApp() {
             )}
 
             {/* TAB 2: KNOWN WORDS */}
-            {tab === 'known' && (
+            {!review && tab === 'known' && (
               <div className="space-y-4">
                 <div>
                   <h2 className="text-[20px] font-bold tracking-tight">
                     已掌握熟词表（{knownWords.length}）
                   </h2>
                   <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                    这里的单词将在所有视频中被永久静默过滤，点叉可恢复为生词
+                    这里的单词与短语将在所有视频中被永久静默过滤，点叉可恢复为生词
                   </p>
                 </div>
 
                 {/* Batch import */}
                 <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-4 space-y-2.5">
-                  <label className="text-[13px] font-semibold">批量添加已掌握单词</label>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-[13px] font-semibold">批量添加已掌握单词或短语</label>
+                    <label className="inline-flex items-center gap-1.5 text-[12px] text-slate-500 dark:text-zinc-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={batchPhrases}
+                        onChange={(e) => setBatchPhrases(e.target.checked)}
+                        className="w-3.5 h-3.5 accent-rose-500"
+                      />
+                      仅按逗号/换行分隔（支持短语如 figure out）
+                    </label>
+                  </div>
                   <div className="flex gap-2">
                     <textarea
                       rows={2}
                       value={knownBatchInput}
                       onChange={(e) => setKnownBatchInput(e.target.value)}
-                      placeholder="粘贴英文单词，支持空格、逗号或换行分隔，例如：mitigate, resilient, ubiquitous"
+                      placeholder={
+                        batchPhrases
+                          ? '每行或用逗号分隔一个短语/单词，例如：figure out, take for granted, mitigate'
+                          : '粘贴英文单词，支持空格、逗号或换行分隔，例如：mitigate, resilient, ubiquitous'
+                      }
                       className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-black/30 border border-slate-200 dark:border-white/10 text-[13px] focus:outline-none focus:border-rose-400"
                     />
                     <button
@@ -1083,7 +1304,7 @@ export default function OptionsApp() {
             )}
 
             {/* TAB 3: FILTER & DISPLAY SETTINGS */}
-            {tab === 'settings' && (
+            {!review && tab === 'settings' && (
               <div className="space-y-5">
                 <div>
                   <h2 className="text-[20px] font-bold tracking-tight">筛选与显示设置</h2>
@@ -1091,6 +1312,9 @@ export default function OptionsApp() {
                     所有修改会实时同步到已打开的 YouTube 和 B 站视频页面
                   </p>
                 </div>
+
+                {/* SRS Daily Limit & Playback Timing Controls */}
+                <StudySettings settings={settings} onChange={patchSettings} />
 
                 {/* Vocabulary Filtering */}
                 <section className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 space-y-4">
@@ -1209,6 +1433,17 @@ export default function OptionsApp() {
                             );
                           })}
                         </div>
+                        {settings.targetWordlists.includes('cet6') && (
+                          <label className="mt-2.5 inline-flex items-center gap-2 text-[12.5px] font-medium text-slate-700 dark:text-zinc-300 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={settings.cet6Only}
+                              onChange={(e) => patchSettings({ cet6Only: e.target.checked })}
+                              className="w-4 h-4 accent-indigo-500 cursor-pointer"
+                            />
+                            <span>仅保留六级增量词（排除四级词）</span>
+                          </label>
+                        )}
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 dark:border-white/[0.07] space-y-2.5">
@@ -1439,19 +1674,46 @@ export default function OptionsApp() {
                     </div>
                   )}
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <div className="text-[13.5px] font-semibold">鼠标悬停字幕/词卡自动暂停视频</div>
-                      <p className="text-[12px] text-slate-500 dark:text-zinc-400">
-                        方便从容听发音、看完整释义或点击标熟/收藏，移开鼠标自动恢复播放
-                      </p>
+                  <div className="pt-3 border-t border-slate-100 dark:border-white/[0.06] space-y-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div>
+                        <div className="text-[13.5px] font-semibold">鼠标悬停字幕/词卡自动暂停视频</div>
+                        <p className="text-[12px] text-slate-500 dark:text-zinc-400">
+                          方便从容听发音、看完整释义或点击标熟/收藏，移开鼠标自动恢复播放
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.autoPauseOnHover}
+                        onChange={(e) => patchSettings({ autoPauseOnHover: e.target.checked })}
+                        className="w-5 h-5 accent-rose-500 cursor-pointer"
+                      />
                     </div>
-                    <input
-                      type="checkbox"
-                      checked={settings.autoPauseOnHover}
-                      onChange={(e) => patchSettings({ autoPauseOnHover: e.target.checked })}
-                      className="w-5 h-5 accent-rose-500 cursor-pointer"
-                    />
+                    {settings.autoPauseOnHover && (
+                      <div>
+                        <div className="flex justify-between text-[12.5px] font-medium mb-1">
+                          <span className="text-slate-600 dark:text-zinc-300">
+                            悬停暂停延迟（避免鼠标扫过时误暂停）
+                          </span>
+                          <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                            {settings.hoverPauseDelayMs === 0
+                              ? '立即暂停'
+                              : `${settings.hoverPauseDelayMs} 毫秒`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={2000}
+                          step={50}
+                          value={settings.hoverPauseDelayMs}
+                          onChange={(e) =>
+                            patchSettings({ hoverPauseDelayMs: Number(e.target.value) })
+                          }
+                          className="w-full accent-rose-500"
+                        />
+                      </div>
+                    )}
                   </div>
 
                   {settings.playerOverlayMode === 'floating' && (
@@ -1697,7 +1959,7 @@ export default function OptionsApp() {
             )}
 
             {/* TAB 3.5: APPEARANCE STUDIO */}
-            {tab === 'appearance' && (
+            {!review && tab === 'appearance' && (
               <AppearanceCustomizer
                 appearance={settings.appearance}
                 inlineStyle={settings.inlineStyle}
@@ -1708,7 +1970,7 @@ export default function OptionsApp() {
             )}
 
             {/* TAB 4: OPTIONAL AI CONFIG */}
-            {tab === 'ai' && (
+            {!review && tab === 'ai' && (
               <div className="space-y-5">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1848,28 +2110,77 @@ export default function OptionsApp() {
               </div>
             )}
 
-            {/* TAB 5: BACKUP & RESTORE */}
-            {tab === 'backup' && (
+            {/* TAB 5: BACKUP & DIAGNOSTICS */}
+            {!review && tab === 'backup' && (
               <div className="space-y-5">
                 <div>
-                  <h2 className="text-[20px] font-bold tracking-tight">数据备份与迁移</h2>
+                  <h2 className="text-[20px] font-bold tracking-tight">备份与诊断</h2>
                   <p className="text-[13px] text-slate-500 dark:text-zinc-400">
-                    所有数据均保存在你的本地浏览器中，可随时打包 JSON 迁移到另一台设备
+                    所有数据均保存在本地浏览器中，导入前支持差异预览、合并/覆盖选择，并自动保留恢复副本
                   </p>
                 </div>
+
+                {recoveryDate && (
+                  <section className="rounded-2xl bg-indigo-50/70 dark:bg-indigo-500/10 border border-indigo-200/80 dark:border-indigo-500/25 p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+                    <span>
+                      本机保存有上次导入前的自动恢复副本（{new Date(recoveryDate).toLocaleString()}）
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        disabled={restoring}
+                        className="font-semibold text-indigo-600 dark:text-indigo-300 hover:underline disabled:opacity-50"
+                        onClick={() => void previewRecovery()}
+                      >
+                        预览副本
+                      </button>
+                      <button
+                        type="button"
+                        disabled={restoring}
+                        className="text-slate-500 dark:text-zinc-400 hover:text-rose-500 disabled:opacity-50"
+                        onClick={async () => {
+                          if (!window.confirm('删除这份本机副本？当前学习记录会保留。')) return;
+                          try {
+                            await deleteRecoverySnapshot();
+                            setRecoveryDate('');
+                            showToast('已删除恢复副本');
+                          } catch {
+                            showToast('删除副本失败');
+                          }
+                        }}
+                      >
+                        删除副本
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {backup && (
+                  <BackupPreview
+                    key={backup.name}
+                    backup={backup}
+                    current={savedWords.length}
+                    known={knownWords.length}
+                    busy={restoring}
+                    onCancel={() => setBackup(undefined)}
+                    onRestore={(mode) => void applyBackup(mode)}
+                  />
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="rounded-2xl bg-white dark:bg-[#17171c] border border-slate-200/85 dark:border-white/[0.08] p-5 flex flex-col justify-between gap-4">
                     <div>
-                      <h3 className="text-[15px] font-bold">导出全量备份（JSON）</h3>
+                      <h3 className="text-[15px] font-bold">导出学习备份（JSON）</h3>
                       <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                        包含全部偏好设置、{knownWords.length} 个已掌握熟词和 {savedWords.length}{' '}
-                        条带原句时间戳的收藏生词。
+                        包含全部偏好设置、{knownWords.length} 项熟词、{savedWords.length}{' '}
+                        项收藏及原句、SRS 复习与播放接触记录（自动排除 API Key）。
                       </p>
                     </div>
                     <button
                       type="button"
-                      onClick={handleExportJSON}
+                      onClick={() =>
+                        void handleExportJSON().catch(() => showToast('备份导出失败，请重试'))
+                      }
                       className="inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-white dark:hover:bg-zinc-200 dark:text-zinc-950 transition-colors"
                     >
                       <Download className="w-4 h-4" />
@@ -1881,7 +2192,7 @@ export default function OptionsApp() {
                     <div>
                       <h3 className="text-[15px] font-bold">从备份恢复（JSON）</h3>
                       <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                        选择之前导出的 TubeLex JSON 文件，将覆盖恢复设置、熟词表和生词本。
+                        选择 TubeLex 备份文件先预览差异，可选择合并或覆盖恢复（兼容新旧版本）。
                       </p>
                     </div>
                     <div>
@@ -1898,11 +2209,12 @@ export default function OptionsApp() {
                       />
                       <button
                         type="button"
+                        disabled={restoring}
                         onClick={() => fileInputRef.current?.click()}
-                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold border border-slate-300 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.06] transition-colors"
+                        className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl text-[13px] font-semibold border border-slate-300 dark:border-white/15 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-50 transition-colors"
                       >
                         <Upload className="w-4 h-4" />
-                        选择 JSON 文件恢复
+                        选择文件并预览
                       </button>
                     </div>
                   </div>

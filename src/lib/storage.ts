@@ -1,3 +1,5 @@
+import { checkBackup } from './backup-validation';
+import { dumpLearning, restoreLearning, logMastery, enqueueStorage, saveRecoverySnapshot } from './learning';
 import { browser, type Browser } from 'wxt/browser';
 import { normalizeOverlayAppearance } from './appearance';
 import { normalizeLogLevel } from './logger';
@@ -12,6 +14,43 @@ import type {
   UserSettings,
   WordContextSource,
 } from './types';
+
+// 所有页面的读改写在扩展后台串行执行，避免两个 YouTube 标签页相互覆盖。
+let isWriter = false;
+type Change = 'updateSettings'|'addKnownWords'|'removeKnownWord'|'setKnownWords'|'toggleSavedWord'|
+  'recordSavedWordEncounters'|'removeSavedWordContext'|'removeSavedWord'|'setVideoAICache'|'clearAICache'|'backup'|'restore';
+async function writeData<T>(op: Change, args: unknown[]): Promise<T> {
+  const reply = await browser.runtime.sendMessage({type:'TUBELEX_STORAGE', op, args});
+  if (!reply?.ok) throw new Error(reply?.error || '本地数据保存失败');
+  return reply.result as T;
+}
+
+export function registerStorage() {
+  isWriter = true;
+  const handlers = {
+    updateSettings, addKnownWords, removeKnownWord, setKnownWords, toggleSavedWord, recordSavedWordEncounters,
+    removeSavedWordContext, removeSavedWord, setVideoAICache, clearAICache,
+    restore: restoreBackupPayload, backup: createBackupPayload,
+  };
+  browser.runtime.onMessage.addListener((message, sender, respond) => {
+    if (!message || message.type !== 'TUBELEX_STORAGE' || !Object.hasOwn(handlers,message.op) || !Array.isArray(message.args)) return false;
+    if ((message.op === 'restore' || message.op === 'backup') && !sender.url?.startsWith(browser.runtime.getURL('/options.html'))) return false;
+    void enqueueStorage(async () => {
+      try {
+        const action = handlers[message.op as Change] as (...params: unknown[]) => Promise<unknown>;
+        const result = await action(...message.args);
+        respond({ok:true,result: result instanceof Set ? [...result] : result});
+      } catch (e) {
+        respond({ok:false,error: e instanceof Error ? e.message : '写入失败'});
+      }
+    }).catch(() => {});
+    return true;
+  });
+}
+
+function cueFields(c: Partial<WordContextSource>) {
+  return {surface: c.surface, spans: c.spans, cueStartMs: c.cueStartMs, cueEndMs: c.cueEndMs};
+}
 
 const MAX_CONTEXTS_PER_WORD = 10;
 const MAX_SEEN_VIDEO_IDS = 120;
@@ -32,6 +71,7 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
       if (seen.has(key)) continue;
       seen.add(key);
       contexts.push({
+        ...cueFields(ctx),
         videoId: ctx.videoId || '',
         videoTitle: ctx.videoTitle || '未命名视频',
         sentence: ctx.sentence || '',
@@ -44,6 +84,7 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
   } else if (raw.videoId || raw.sentence) {
     contexts = [
       {
+        ...cueFields(raw),
         videoId: raw.videoId || '',
         videoTitle: raw.videoTitle || '未命名视频',
         sentence: raw.sentence || '',
@@ -73,7 +114,8 @@ export function normalizeSavedWordRecord(raw: Partial<SavedWordRecord> & { lemma
     lemma,
     phonetic: raw.phonetic ?? '',
     translation: raw.translation ?? '',
-    aiMeaning: raw.aiMeaning ?? primary?.aiMeaning,
+    ...cueFields(primary ?? raw),
+    aiMeaning: primary?.aiMeaning,
     tags: Array.isArray(raw.tags) ? raw.tags : [],
     sentence: primary?.sentence ?? raw.sentence ?? '',
     videoId: primary?.videoId ?? raw.videoId ?? '',
@@ -106,9 +148,18 @@ function normalizeInlineStyle(style: unknown): InlineAnnotationStyle {
 export function mergeSettings(raw: Partial<UserSettings> | undefined): UserSettings {
   if (!raw) return structuredClone(DEFAULT_SETTINGS);
   const playerOverlayMode = normalizeOverlayMode(raw.playerOverlayMode, raw.floatingEnabled);
+  const clamp = (val: unknown, fallback: number, min: number, max: number) =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.max(min, Math.min(max, Math.round(val)))
+      : fallback;
   return {
     ...DEFAULT_SETTINGS,
     ...raw,
+    cet6Only: typeof raw.cet6Only === 'boolean' ? raw.cet6Only : DEFAULT_SETTINGS.cet6Only,
+    leadMs: clamp(raw.leadMs, DEFAULT_SETTINGS.leadMs, -5000, 5000),
+    cooldownSec: clamp(raw.cooldownSec, DEFAULT_SETTINGS.cooldownSec, 0, 3600),
+    dailyNewLimit: clamp(raw.dailyNewLimit, DEFAULT_SETTINGS.dailyNewLimit, 0, 1000),
+    hoverPauseDelayMs: clamp(raw.hoverPauseDelayMs, DEFAULT_SETTINGS.hoverPauseDelayMs, 0, 2000),
     playerOverlayMode,
     inlineStyle: normalizeInlineStyle(raw.inlineStyle),
     inlineHideNativeCaptions:
@@ -135,6 +186,7 @@ export async function getSettings(): Promise<UserSettings> {
 }
 
 export async function updateSettings(patch: Partial<UserSettings>): Promise<UserSettings> {
+  if (!isWriter) return writeData('updateSettings', [patch]);
   const current = await getSettings();
   let nextOverlayMode = current.playerOverlayMode;
   if (patch.playerOverlayMode !== undefined) {
@@ -192,23 +244,30 @@ export async function getKnownWords(): Promise<Set<string>> {
 }
 
 export async function addKnownWords(words: string[]): Promise<Set<string>> {
+  if (!isWriter) return new Set(await writeData<string[]>('addKnownWords', [words]));
   const set = await getKnownWords();
+  const before = new Set(set);
   for (const w of words) {
     const clean = w.trim().toLowerCase();
     if (clean) set.add(clean);
   }
   await browser.storage.local.set({ [STORAGE_KEYS.KNOWN_WORDS]: Array.from(set) });
+  const added = Array.from(set).filter(w=>!before.has(w));
+  if (added.length) await logMastery(added,[]);
   return set;
 }
 
 export async function removeKnownWord(word: string): Promise<Set<string>> {
+  if (!isWriter) return new Set(await writeData<string[]>('removeKnownWord', [word]));
   const set = await getKnownWords();
-  set.delete(word.trim().toLowerCase());
+  const removed = set.delete(word.trim().toLowerCase());
   await browser.storage.local.set({ [STORAGE_KEYS.KNOWN_WORDS]: Array.from(set) });
+  if (removed) await logMastery([],[word.trim().toLowerCase()]);
   return set;
 }
 
 export async function setKnownWords(words: string[]): Promise<Set<string>> {
+  if (!isWriter) return new Set(await writeData<string[]>('setKnownWords', [words]));
   const set = new Set(words.map((w) => w.trim().toLowerCase()).filter(Boolean));
   await browser.storage.local.set({ [STORAGE_KEYS.KNOWN_WORDS]: Array.from(set) });
   return set;
@@ -223,6 +282,7 @@ export async function getSavedWords(): Promise<SavedWordRecord[]> {
 export async function toggleSavedWord(
   record: Partial<SavedWordRecord> & { lemma: string },
 ): Promise<{ saved: boolean; list: SavedWordRecord[] }> {
+  if (!isWriter) return writeData('toggleSavedWord', [record]);
   const list = await getSavedWords();
   const key = record.lemma.trim().toLowerCase();
   const existingIdx = list.findIndex((item) => item.lemma.toLowerCase() === key);
@@ -238,7 +298,7 @@ export async function toggleSavedWord(
   return { saved, list };
 }
 
-export interface EncounterUpdateInput {
+export interface EncounterUpdateInput extends Pick<WordContextSource, 'surface' | 'spans' | 'cueStartMs' | 'cueEndMs'> {
   lemma: string;
   videoId: string;
   videoTitle: string;
@@ -281,7 +341,7 @@ export function mergeSavedWordEncounters(
 
     // If this video was already recorded, only update aiMeaning if newly enriched
     if (existingCtxIdx >= 0 || seenSet.has(enc.videoId)) {
-      if (existingCtxIdx >= 0 && enc.aiMeaning && !record.contexts[existingCtxIdx]?.aiMeaning) {
+      if (existingCtxIdx >= 0 && enc.aiMeaning && record.contexts[existingCtxIdx]?.sentence === enc.sentence && !record.contexts[existingCtxIdx]?.aiMeaning) {
         const nextContexts = [...record.contexts];
         const target = nextContexts[existingCtxIdx]!;
         nextContexts[existingCtxIdx] = { ...target, aiMeaning: enc.aiMeaning };
@@ -297,6 +357,7 @@ export function mergeSavedWordEncounters(
 
     // New distinct video encounter! Prepend context (capped) & increment encounterCount
     const newCtx: WordContextSource = {
+      ...cueFields(enc),
       videoId: enc.videoId,
       videoTitle: enc.videoTitle || '未命名视频',
       sentence: enc.sentence,
@@ -314,7 +375,8 @@ export function mergeSavedWordEncounters(
 
     return {
       ...record,
-      aiMeaning: enc.aiMeaning || record.aiMeaning,
+      ...cueFields(newCtx),
+      aiMeaning: enc.aiMeaning,
       sentence: newCtx.sentence,
       videoId: newCtx.videoId,
       videoTitle: newCtx.videoTitle,
@@ -331,6 +393,7 @@ export function mergeSavedWordEncounters(
 export async function recordSavedWordEncounters(
   encounters: EncounterUpdateInput[],
 ): Promise<{ updatedCount: number; list: SavedWordRecord[] }> {
+  if (!isWriter) return writeData('recordSavedWordEncounters', [encounters]);
   const current = await getSavedWords();
   const res = mergeSavedWordEncounters(current, encounters);
   if (res.changed) {
@@ -343,6 +406,7 @@ export async function removeSavedWordContext(
   lemma: string,
   videoId: string,
 ): Promise<SavedWordRecord[]> {
+  if (!isWriter) return writeData('removeSavedWordContext', [lemma, videoId]);
   const list = await getSavedWords();
   const key = lemma.trim().toLowerCase();
   const next: SavedWordRecord[] = [];
@@ -358,6 +422,7 @@ export async function removeSavedWordContext(
       // Keeping the word itself (just clearing context) prevents accidental loss of the word.
       next.push({
         ...item,
+        ...cueFields({}), aiMeaning: undefined,
         sentence: '',
         videoId: '',
         videoTitle: '',
@@ -371,6 +436,7 @@ export async function removeSavedWordContext(
       const nextSeen = (item.seenVideoIds ?? []).filter((id) => id !== videoId);
       next.push({
         ...item,
+        ...cueFields(primary), aiMeaning: primary.aiMeaning,
         sentence: primary.sentence,
         videoId: primary.videoId,
         videoTitle: primary.videoTitle,
@@ -387,6 +453,7 @@ export async function removeSavedWordContext(
 }
 
 export async function removeSavedWord(lemma: string): Promise<SavedWordRecord[]> {
+  if (!isWriter) return writeData('removeSavedWord', [lemma]);
   const list = await getSavedWords();
   const next = list.filter((w) => w.lemma.toLowerCase() !== lemma.toLowerCase());
   await browser.storage.local.set({ [STORAGE_KEYS.SAVED_WORDS]: next });
@@ -407,6 +474,7 @@ export async function setVideoAICache(
   videoId: string,
   entries: Record<string, AIWordExplanation>,
 ): Promise<void> {
+  if (!isWriter) return writeData('setVideoAICache', [videoId, entries]);
   const res = await browser.storage.local.get(STORAGE_KEYS.AI_CACHE);
   const all: VideoAICacheMap = {
     ...((res[STORAGE_KEYS.AI_CACHE] as VideoAICacheMap | undefined) ?? {}),
@@ -415,10 +483,13 @@ export async function setVideoAICache(
     ...(all[videoId] ?? {}),
     ...entries,
   };
-  // Keep latest 80 videos in AI cache to stay lean
+  // Keep latest 40 videos in AI cache to stay lean
+  const current = all[videoId]!;
+  delete all[videoId];
+  all[videoId] = Object.fromEntries(Object.entries(current).slice(-100));
   const videoIds = Object.keys(all);
-  if (videoIds.length > 80) {
-    for (const oldId of videoIds.slice(0, videoIds.length - 80)) {
+  if (videoIds.length > 40) {
+    for (const oldId of videoIds.slice(0, videoIds.length - 40)) {
       delete all[oldId];
     }
   }
@@ -426,6 +497,7 @@ export async function setVideoAICache(
 }
 
 export async function clearAICache(): Promise<void> {
+  if (!isWriter) return writeData('clearAICache', []);
   await browser.storage.local.remove(STORAGE_KEYS.AI_CACHE);
 }
 
@@ -465,42 +537,70 @@ export function onStorageChanges(handlers: {
 }
 
 export async function createBackupPayload(): Promise<BackupPayload> {
-  const [settings, knownSet, savedWords] = await Promise.all([
-    getSettings(),
-    getKnownWords(),
-    getSavedWords(),
+  if (!isWriter) return writeData('backup', []);
+  const [settings, knownSet, savedWords, learning] = await Promise.all([
+    getSettings(), getKnownWords(), getSavedWords(), dumpLearning(),
   ]);
+  // 接口地址可能包含鉴权参数，连接信息仅限当前设备。
   return {
-    schemaVersion: 1,
-    exportedAt: new Date().toISOString(),
-    settings,
-    knownWords: Array.from(knownSet).sort(),
-    savedWords,
+    schemaVersion: 2, exportedAt: new Date().toISOString(),
+    settings: { ...settings, ai: { enabled: false, baseUrl: '', model: settings.ai.model } },
+    knownWords: Array.from(knownSet).sort(), savedWords, learning,
   };
 }
 
-export async function restoreBackupPayload(payload: BackupPayload): Promise<void> {
-  if (!payload || payload.schemaVersion !== 1) {
-    throw new Error('无效的备份文件格式或版本不兼容');
+export async function previewBackup(payload: unknown) {
+  checkBackup(payload);
+  const local = new Set((await getSavedWords()).map(w => w.lemma));
+  const names = new Set(payload.savedWords.map(w => w.lemma.trim().toLowerCase()));
+  const overlap = Array.from(names).filter(key => local.has(key)).length;
+  return { saved: names.size, known: new Set(payload.knownWords).size, added: names.size - overlap, overlap };
+}
+
+export function mergeWordbooks(local: SavedWordRecord[], incoming: SavedWordRecord[]) {
+  const combined = new Map(local.map(w => [w.lemma, w]));
+  for (const raw of incoming) {
+    const word = normalizeSavedWordRecord(raw);
+    const old = combined.get(word.lemma);
+    if (!old) { combined.set(word.lemma, word); continue; }
+    // 合并保留双方原句，同一视频仍只累计一次。
+    const seen = new Set([...(old.seenVideoIds || []), ...(word.seenVideoIds || [])]);
+    const contexts = [...old.contexts, ...word.contexts];
+    combined.set(word.lemma, normalizeSavedWordRecord({
+      ...old, tags: Array.from(new Set([...old.tags, ...word.tags])),
+      contexts, seenVideoIds: [...seen],
+      encounterCount: Math.max(old.encounterCount, word.encounterCount, seen.size),
+    }));
   }
-  const nextSettings = mergeSettings(payload.settings);
-  const nextKnown = Array.isArray(payload.knownWords)
-    ? Array.from(new Set(payload.knownWords.map((w) => String(w).trim().toLowerCase()).filter(Boolean)))
-    : [];
-  const nextSaved = Array.isArray(payload.savedWords)
-    ? payload.savedWords
-        .filter((w) => w && typeof w.lemma === 'string' && w.lemma.trim())
-        .map(normalizeSavedWordRecord)
-    : [];
-  await browser.storage.local.set({
-    [STORAGE_KEYS.SETTINGS]: nextSettings,
-    [STORAGE_KEYS.KNOWN_WORDS]: nextKnown,
-    [STORAGE_KEYS.SAVED_WORDS]: nextSaved,
-  });
+  return [...combined.values()].sort((a,b) => b.savedAt - a.savedAt);
+}
+
+export async function restoreBackupPayload(payload: unknown, mode: 'merge'|'replace' = 'merge'): Promise<void> {
+  checkBackup(payload);
+  if (!isWriter) return writeData('restore', [payload, mode]);
+  const [current, previous] = await Promise.all([getSettings(), createBackupPayload()]);
+  const { knownWords: known, savedWords: saved, learning } = previous;
+  const replace = mode === 'replace';
+  const nextSettings = mergeSettings({ ...payload.settings, ai: current.ai });
+  const nextKnown = new Set(replace ? [] : known);
+  for (const w of payload.knownWords) nextKnown.add(w.trim().toLowerCase());
+  const nextSaved = mergeWordbooks(replace ? [] : saved, payload.savedWords);
+  await saveRecoverySnapshot(previous);
+  await restoreLearning(payload.learning ?? { events: [], exposures: [] }, replace);
+  try {
+    await browser.storage.local.set({
+      [STORAGE_KEYS.SETTINGS]: nextSettings,
+      [STORAGE_KEYS.KNOWN_WORDS]: [...nextKnown],
+      [STORAGE_KEYS.SAVED_WORDS]: nextSaved,
+    });
+  } catch (err) {
+    await restoreLearning(learning ?? { events: [], exposures: [] }, true);
+    throw err;
+  }
 }
 
 function escapeCsvCell(value: string): string {
-  const safe = value.replace(/\r?\n/g, ' ');
+  const safe = (/^\s*[=+@-]/.test(value) ? "'" + value : value).replace(/\r?\n/g, ' ');
   if (/[",]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`;
   }
@@ -550,7 +650,7 @@ export function exportSavedWordsToCSV(
       w.lemma,
       w.phonetic ? `/${w.phonetic}/` : '',
       w.translation,
-      ctx?.aiMeaning ?? w.aiMeaning ?? '',
+      ctx?.aiMeaning ?? '',
       String(w.encounterCount),
       ctx?.sentence ?? w.sentence,
       w.tags.join(' '),
@@ -567,7 +667,7 @@ export function exportSavedWordsToAnkiTSV(
   preferredVideoId?: string,
 ): string {
   // Tab-separated format ready for Anki import (Front \t Back \t Tags)
-  const cleanTab = (s: string) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
+  const cleanTab = (s: string) => s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\t/g, ' ').replace(/\r?\n/g, '<br>');
   const lines = [
     '#separator:tab',
     '#html:true',
@@ -575,7 +675,7 @@ export function exportSavedWordsToAnkiTSV(
     ...words.map((w) => {
       const front = `<b>${cleanTab(w.lemma)}</b>${w.phonetic ? ` <span style="color:#64748b">/${cleanTab(w.phonetic)}/</span>` : ''}`;
       const primary = pickPrimaryContext(w, preferredVideoId);
-      const aiText = primary?.aiMeaning ?? w.aiMeaning;
+      const aiText = primary?.aiMeaning;
       const meaning = aiText
         ? `<div><b>[语境]</b> ${cleanTab(aiText)}</div><div style="color:#64748b;font-size:0.9em">${cleanTab(w.translation)}</div>`
         : `<div>${cleanTab(w.translation)}</div>`;

@@ -183,7 +183,7 @@ describe('Bundled ECDICT Integration', () => {
         id: 0,
         startMs: 0,
         endMs: 5000,
-        text: 'This video gives advice and action we can afford despite bizarre biased blunders.',
+        text: 'This video gives advice and action we can afford despite bizarre blunders and acclaim.',
       },
     ];
     const cet6Clean = realEngine
@@ -200,7 +200,8 @@ describe('Bundled ECDICT Integration', () => {
       .items.map((i) => i.lemma);
 
     expect(cet6Clean).toContain('bizarre');
-    expect(cet6Clean).toContain('biased');
+    // The 2016 list marks acclaim as CET-6 and bias as CET-4. Biased has no independent star.
+    expect(cet6Clean).toContain('acclaim');
     expect(cet6Clean).toContain('blunder');
     expect(cet6Clean).not.toContain('video');
     expect(cet6Clean).not.toContain('advice');
@@ -283,6 +284,9 @@ describe('Multi-video SavedWord Encounters', () => {
     );
     expect(matches).toHaveLength(1);
     expect(matches[0]?.lemma).toBe('mitigate');
-    expect(matches[0]?.startMs).toBe(2500);
+    expect(matches[0]?.cueStartMs).toBe(2500);
+    expect(matches[0]!.startMs).toBeGreaterThan(2500);
+    expect(matches[0]!.startMs).toBeLessThan(5000);
+    expect(matches[0]?.surface).toBe('mitigated');
   });
 });
