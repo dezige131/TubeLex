@@ -15,13 +15,17 @@ import {
 } from 'lucide-react';
 import {
   CARD_COLOR_PRESETS,
+  compositeHexOverBackdrop,
   getContrastRatio,
   INLINE_BAR_PRESETS,
   resolveEffectiveFloatingColors,
   resolveEffectivePopoverColors,
+  resolveEffectiveSentenceHighlightColors,
   resolveFloatingCardVisuals,
   resolveInlineBarVisuals,
   resolveInlinePopoverVisuals,
+  resolveSentenceHighlightVisuals,
+  SENTENCE_HIGHLIGHT_PRESETS,
   type ResolvedCardVisuals,
   type ResolvedInlineBarVisuals,
 } from '../lib/appearance';
@@ -33,6 +37,7 @@ import type {
   InlinePopoverAppearance,
   OverlayAppearanceSettings,
   PlayerOverlayMode,
+  SentenceHighlightAppearance,
   UserSettings,
 } from '../lib/types';
 import { ExamTagBadges } from './Badge';
@@ -41,7 +46,7 @@ import { RangeSliderField } from './ui/RangeSliderField';
 import { SelectField, type SelectOption } from './ui/SelectField';
 import { ToggleSwitch } from './ui/ToggleSwitch';
 
-type AppearanceTarget = 'inlineBar' | 'inlinePopover' | 'floatingCard';
+type AppearanceTarget = 'inlineBar' | 'inlinePopover' | 'floatingCard' | 'sentenceHighlight';
 type PreviewBackdrop = 'cinema' | 'bright' | 'code' | 'vivid';
 
 interface AppearanceCustomizerProps {
@@ -56,6 +61,7 @@ const TARGET_OPTIONS: SelectOption[] = [
   { value: 'inlineBar', label: '行内注释字幕' },
   { value: 'inlinePopover', label: '行内悬停微词卡' },
   { value: 'floatingCard', label: '悬浮生词条卡片' },
+  { value: 'sentenceHighlight', label: '例句生词高亮' },
 ];
 
 const INLINE_STYLE_OPTIONS: SelectOption[] = [
@@ -603,14 +609,14 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
     });
   }, []);
 
-  // Auto-rotate preview scenes cleanly (pauses on hover)
+  // Auto-rotate preview scenes cleanly (pauses on hover or non-video sentence preview)
   useEffect(() => {
-    if (carouselPaused) return;
+    if (carouselPaused || target === 'sentenceHighlight') return;
     const timer = window.setInterval(() => {
       stepScene(1);
     }, 4200);
     return () => window.clearInterval(timer);
-  }, [carouselPaused, stepScene]);
+  }, [carouselPaused, target, stepScene]);
 
   useEffect(() => {
     setDraft(appearance);
@@ -683,6 +689,19 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
     else schedulePersist(next);
   };
 
+  const updateSentenceHighlight = (
+    patch: Partial<SentenceHighlightAppearance>,
+    immediate = false,
+  ) => {
+    const next: OverlayAppearanceSettings = {
+      ...latestDraftRef.current,
+      sentenceHighlight: { ...latestDraftRef.current.sentenceHighlight, ...patch },
+    };
+    setDraft(next);
+    if (immediate) persistNow(next);
+    else schedulePersist(next);
+  };
+
   const resetActiveTarget = () => {
     const def = DEFAULT_OVERLAY_APPEARANCE;
     if (target === 'inlineBar') {
@@ -693,10 +712,17 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
       const next = { ...latestDraftRef.current, inlinePopover: { ...def.inlinePopover } };
       setDraft(next);
       persistNow(next, '已恢复悬停微词卡默认样式');
-    } else {
+    } else if (target === 'floatingCard') {
       const next = { ...latestDraftRef.current, floatingCard: { ...def.floatingCard } };
       setDraft(next);
       persistNow(next, '已恢复悬浮生词条默认样式');
+    } else {
+      const next = {
+        ...latestDraftRef.current,
+        sentenceHighlight: { ...def.sentenceHighlight },
+      };
+      setDraft(next);
+      persistNow(next, '已恢复例句生词默认样式');
     }
   };
 
@@ -715,6 +741,10 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
     () => resolveFloatingCardVisuals(draft.floatingCard, previewDarkTheme),
     [draft.floatingCard, previewDarkTheme],
   );
+  const sentenceHighlightVisuals = useMemo(
+    () => resolveSentenceHighlightVisuals(draft.sentenceHighlight, previewDarkTheme),
+    [draft.sentenceHighlight, previewDarkTheme],
+  );
 
   const effectivePopoverColors = useMemo(
     () => resolveEffectivePopoverColors(draft.inlinePopover, previewDarkTheme),
@@ -723,6 +753,10 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
   const effectiveFloatingColors = useMemo(
     () => resolveEffectiveFloatingColors(draft.floatingCard, previewDarkTheme),
     [draft.floatingCard, previewDarkTheme],
+  );
+  const effectiveHighlightColors = useMemo(
+    () => resolveEffectiveSentenceHighlightColors(draft.sentenceHighlight, previewDarkTheme),
+    [draft.sentenceHighlight, previewDarkTheme],
   );
 
   const { presetValue, presetOptions, handlePresetChange } = useMemo(() => {
@@ -808,6 +842,47 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
       };
     }
 
+    if (target === 'sentenceHighlight') {
+      const matched = SENTENCE_HIGHLIGHT_PRESETS.find((p) =>
+        p.followTheme
+          ? draft.sentenceHighlight.followTheme
+          : !draft.sentenceHighlight.followTheme &&
+            draft.sentenceHighlight.bgColor.toLowerCase() === p.bgColor &&
+            draft.sentenceHighlight.textColor.toLowerCase() === p.textColor &&
+            draft.sentenceHighlight.bgOpacity === p.bgOpacity,
+      );
+      const options: SelectOption[] = [
+        ...SENTENCE_HIGHLIGHT_PRESETS.map((p) => ({
+          value: p.id,
+          label: p.label,
+          swatches: p.swatch,
+        })),
+        {
+          value: 'custom',
+          label: '自定义',
+          swatches: [effectiveHighlightColors.bgColor, effectiveHighlightColors.textColor],
+        },
+      ];
+      return {
+        presetValue: matched?.id ?? 'custom',
+        presetOptions: options,
+        handlePresetChange: (id: string) => {
+          const found = SENTENCE_HIGHLIGHT_PRESETS.find((p) => p.id === id);
+          if (!found) return;
+          updateSentenceHighlight(
+            {
+              followTheme: Boolean(found.followTheme),
+              bgColor: found.bgColor,
+              bgOpacity: found.bgOpacity,
+              textColor: found.textColor,
+              borderRadius: found.borderRadius,
+            },
+            true,
+          );
+        },
+      };
+    }
+
     const matched = CARD_COLOR_PRESETS.find((p) =>
       p.followTheme
         ? draft.floatingCard.followTheme
@@ -853,7 +928,7 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
         );
       },
     };
-  }, [target, draft, effectivePopoverColors, effectiveFloatingColors]);
+  }, [target, draft, effectivePopoverColors, effectiveFloatingColors, effectiveHighlightColors]);
 
   // Detailed contrast diagnostic shown on hover of the top-left exclamation icon on the preview screen
   const contrastIssue = useMemo(() => {
@@ -887,11 +962,31 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
         { label: '中文翻译', fgHex: effectivePopoverColors.meaningColor },
       ]);
     }
+    if (target === 'sentenceHighlight') {
+      const sentenceSurface = previewDarkTheme ? '#262626' : '#f4f5f7';
+      const effectiveBg = compositeHexOverBackdrop(
+        effectiveHighlightColors.bgColor,
+        draft.sentenceHighlight.bgOpacity,
+        sentenceSurface,
+      );
+      const ratio = getContrastRatio(effectiveHighlightColors.textColor, effectiveBg);
+      if (ratio < 4.5) {
+        return `生词字体与当前底色对比度偏低（${ratio.toFixed(1)}:1，建议 ≥ 4.5:1），阅读时可能不够清晰。`;
+      }
+      return null;
+    }
     return checkPairs(effectiveFloatingColors.bgColor, draft.floatingCard.bgOpacity, [
       { label: '英文词头', fgHex: effectiveFloatingColors.textColor },
       { label: '中文翻译', fgHex: effectiveFloatingColors.meaningColor },
     ]);
-  }, [target, draft, effectivePopoverColors, effectiveFloatingColors]);
+  }, [
+    target,
+    draft,
+    previewDarkTheme,
+    effectivePopoverColors,
+    effectiveFloatingColors,
+    effectiveHighlightColors,
+  ]);
 
   // Compound color select options + active color mutator
   const { colorOptions, handleActiveColorChange } = useMemo(() => {
@@ -937,6 +1032,25 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
       };
     }
 
+    if (target === 'sentenceHighlight') {
+      const options: ColorFieldOption[] = [
+        { value: 'bgColor', label: '生词底色', color: effectiveHighlightColors.bgColor },
+        { value: 'textColor', label: '生词字体', color: effectiveHighlightColors.textColor },
+      ];
+      const active = options.find((o) => o.value === selectedColorKey) ?? options[0]!;
+      return {
+        colorOptions: options,
+        handleActiveColorChange: (hex: string) => {
+          updateSentenceHighlight({
+            followTheme: false,
+            bgColor: effectiveHighlightColors.bgColor,
+            textColor: effectiveHighlightColors.textColor,
+            [active.value]: hex,
+          } as Partial<SentenceHighlightAppearance>);
+        },
+      };
+    }
+
     const options: ColorFieldOption[] = [
       { value: 'bgColor', label: '卡片底色', color: effectiveFloatingColors.bgColor },
       { value: 'textColor', label: '英文词头', color: effectiveFloatingColors.textColor },
@@ -960,10 +1074,18 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
         } as Partial<FloatingCardAppearance>);
       },
     };
-  }, [target, selectedColorKey, draft, effectivePopoverColors, effectiveFloatingColors]);
+  }, [
+    target,
+    selectedColorKey,
+    draft,
+    effectivePopoverColors,
+    effectiveFloatingColors,
+    effectiveHighlightColors,
+  ]);
 
   const isRuby = inlineStyle !== 'bracket';
   const showPageThemePicker =
+    target === 'sentenceHighlight' ||
     (target === 'inlinePopover' && draft.inlinePopover.followTheme) ||
     (target === 'floatingCard' && draft.floatingCard.followTheme);
 
@@ -1249,6 +1371,61 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
                   </div>
                 </>
               )}
+
+              {target === 'sentenceHighlight' && (
+                <>
+                  <RangeSliderField
+                    label="生词字号"
+                    value={Math.round(draft.sentenceHighlight.scale * 100)}
+                    valueLabel={`${Math.round(draft.sentenceHighlight.scale * 100)}%`}
+                    min={85}
+                    max={115}
+                    step={5}
+                    onChange={(pct) => updateSentenceHighlight({ scale: pct / 100 })}
+                    onCommit={(pct) => updateSentenceHighlight({ scale: pct / 100 }, true)}
+                  />
+                  <RangeSliderField
+                    label="背景不透明度"
+                    value={draft.sentenceHighlight.bgOpacity}
+                    valueLabel={`${draft.sentenceHighlight.bgOpacity}%`}
+                    min={0}
+                    max={100}
+                    step={2}
+                    variant="opacity"
+                    opacityPreviewColor={effectiveHighlightColors.bgColor}
+                    onChange={(val) => updateSentenceHighlight({ bgOpacity: val })}
+                    onCommit={(val) => updateSentenceHighlight({ bgOpacity: val }, true)}
+                  />
+                  <RangeSliderField
+                    label="边框圆角"
+                    value={draft.sentenceHighlight.borderRadius}
+                    valueLabel={`${draft.sentenceHighlight.borderRadius}px`}
+                    min={0}
+                    max={10}
+                    step={1}
+                    onChange={(val) => updateSentenceHighlight({ borderRadius: val })}
+                    onCommit={(val) => updateSentenceHighlight({ borderRadius: val }, true)}
+                  />
+                  <div className="pt-1 border-t border-slate-200/60 dark:border-white/[0.06]">
+                    <ToggleSwitch
+                      label="颜色跟随网页主题"
+                      checked={draft.sentenceHighlight.followTheme}
+                      onCheckedChange={(checked) =>
+                        updateSentenceHighlight(
+                          checked
+                            ? { followTheme: true }
+                            : {
+                                followTheme: false,
+                                bgColor: effectiveHighlightColors.bgColor,
+                                textColor: effectiveHighlightColors.textColor,
+                              },
+                          true,
+                        )
+                      }
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Unified Color Dropdown: click left swatch for color picker, click rest to choose target field */}
@@ -1268,10 +1445,168 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
             </div>
           </div>
 
-          {/* RIGHT: Auto-Rotating 4-Slot Ring Carousel (center focal + solid clickable left/right flanks) */}
-          <div
-            tabIndex={0}
-            aria-label="多画面实时预览轮播"
+          {/* RIGHT: Live Preview (Sentence Card Stage or 4-Slot Video Ring Carousel) */}
+          {target === 'sentenceHighlight' ? (
+            <div className="w-full xl:flex-1 min-w-0 flex flex-col justify-center">
+              <div
+                className={`relative w-full max-w-[680px] mx-auto rounded-2xl border p-6 sm:p-8 transition-colors ${
+                  previewDarkTheme
+                    ? 'bg-[#0f0f0f] border-white/[0.1] text-zinc-100'
+                    : 'bg-white border-slate-200/85 text-slate-900'
+                }`}
+              >
+                {contrastIssue && (
+                  <div className="absolute top-3 left-3 z-20">
+                    <Tooltip.Root>
+                      <Tooltip.Trigger asChild>
+                        <button
+                          type="button"
+                          aria-label="对比度提醒"
+                          className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-400/95 text-slate-950 shadow-md ring-2 ring-black/20 hover:scale-105 transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-slate-900"
+                        >
+                          <AlertCircle className="w-4 h-4 stroke-[2.3]" />
+                        </button>
+                      </Tooltip.Trigger>
+                      <Tooltip.Portal>
+                        <Tooltip.Content
+                          side="right"
+                          align="start"
+                          sideOffset={8}
+                          collisionPadding={12}
+                          className="z-50 max-w-[260px] rounded-xl border border-amber-300/60 bg-slate-950/95 px-3 py-2 text-[12px] leading-snug text-amber-100 shadow-2xl backdrop-blur-md animate-fade-in"
+                        >
+                          {contrastIssue}
+                          <Tooltip.Arrow className="fill-slate-950/95" />
+                        </Tooltip.Content>
+                      </Tooltip.Portal>
+                    </Tooltip.Root>
+                  </div>
+                )}
+
+                <div
+                  className={`mx-auto max-w-[460px] rounded-2xl border p-4 space-y-3 transition-colors ${
+                    previewDarkTheme
+                      ? 'bg-[#161616] border-white/[0.08]'
+                      : 'bg-[#f8f9fa] border-black/[0.06]'
+                  }`}
+                >
+                  {/* Simulated Sidebar WordCard Sentence */}
+                  <div
+                    className={`rounded-xl p-3.5 transition-colors ${
+                      previewDarkTheme ? 'bg-[#212121]' : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-1.5 flex-wrap">
+                        <span
+                          className={`text-[15px] font-bold tracking-tight ${
+                            previewDarkTheme ? 'text-zinc-50' : 'text-slate-900'
+                          }`}
+                        >
+                          universities
+                        </span>
+                        <span
+                          className={`font-mono text-[11.5px] ${
+                            previewDarkTheme ? 'text-zinc-400' : 'text-slate-500'
+                          }`}
+                        >
+                          /ˌjuːnɪˈvɜːrsətiz/
+                        </span>
+                      </div>
+                      <div
+                        className={`flex items-center gap-1 ${
+                          previewDarkTheme ? 'text-zinc-400' : 'text-slate-400'
+                        }`}
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5" />
+                      </div>
+                    </div>
+
+                    <p
+                      className={`mt-1 text-[13px] leading-snug ${
+                        previewDarkTheme ? 'text-zinc-200' : 'text-slate-700'
+                      }`}
+                    >
+                      n. 大学（university 的名词复数）
+                    </p>
+
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium leading-none rounded border ${
+                          previewDarkTheme
+                            ? 'bg-white/[0.06] text-zinc-300 border-white/[0.1]'
+                            : 'bg-slate-100/90 text-slate-600 border-slate-200/80'
+                        }`}
+                      >
+                        雅思
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-mono font-medium px-1.5 py-0.5 rounded-md ${
+                          previewDarkTheme
+                            ? 'bg-white/[0.08] text-zinc-300'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                        0:36
+                      </span>
+                    </div>
+
+                    <div
+                      className={`mt-2.5 rounded-lg px-2.5 py-2 text-[12px] leading-relaxed transition-colors ${
+                        previewDarkTheme
+                          ? 'bg-white/[0.04] text-zinc-400'
+                          : 'bg-[#f4f5f7] text-slate-600'
+                      }`}
+                    >
+                      Actually, compared with Western countries, the best{' '}
+                      <span
+                        style={sentenceHighlightVisuals.highlightStyle}
+                        className="font-semibold"
+                      >
+                        universities
+                      </span>{' '}
+                      in China are almost all public.
+                    </div>
+                  </div>
+
+                  {/* Simulated Flashcard Centered Sentence */}
+                  <div
+                    className={`px-3 py-2 text-center text-balance text-[12.5px] leading-relaxed ${
+                      previewDarkTheme ? 'text-zinc-300' : 'text-slate-600'
+                    }`}
+                  >
+                    Engineers{' '}
+                    <span
+                      style={sentenceHighlightVisuals.highlightStyle}
+                      className={`font-semibold${
+                        sentenceHighlightVisuals.isTransparent
+                          ? ' underline decoration-current underline-offset-2'
+                          : ''
+                      }`}
+                    >
+                      mitigated
+                    </span>{' '}
+                    <span
+                      style={sentenceHighlightVisuals.highlightStyle}
+                      className={`font-semibold${
+                        sentenceHighlightVisuals.isTransparent
+                          ? ' underline decoration-current underline-offset-2'
+                          : ''
+                      }`}
+                    >
+                      ubiquitous
+                    </span>{' '}
+                    latency spikes before launch.
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              tabIndex={0}
+              aria-label="多画面实时预览轮播"
             onMouseEnter={() => setCarouselPaused(true)}
             onMouseLeave={() => {
               setCarouselPaused(false);
@@ -1389,6 +1724,7 @@ export const AppearanceCustomizer: React.FC<AppearanceCustomizerProps> = ({
               })}
             </div>
           </div>
+          )}
         </div>
       </section>
     </Tooltip.Provider>

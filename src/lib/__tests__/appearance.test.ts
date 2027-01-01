@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  compositeHexOverBackdrop,
   getContrastRatio,
   hexToRgba,
   normalizeHexColor,
@@ -7,6 +8,7 @@ import {
   resolveFloatingCardVisuals,
   resolveInlineBarVisuals,
   resolveInlinePopoverVisuals,
+  resolveSentenceHighlightVisuals,
 } from '../appearance';
 import { DEFAULT_OVERLAY_APPEARANCE } from '../constants';
 import { mergeSettings } from '../storage';
@@ -133,5 +135,64 @@ describe('Overlay appearance normalization and resolution', () => {
     expect(partial.appearance.inlineBar.bgOpacity).toBe(40);
     expect(partial.appearance.inlineBar.scale).toBe(1.25);
     expect(partial.appearance.floatingCard).toEqual(DEFAULT_OVERLAY_APPEARANCE.floatingCard);
+    expect(partial.appearance.sentenceHighlight).toEqual(
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight,
+    );
+  });
+
+  it('clamps sentence highlight size within inline bounds and resolves theme/custom visuals', () => {
+    const normalized = normalizeOverlayAppearance({
+      sentenceHighlight: {
+        followTheme: false,
+        scale: 2.5,
+        bgOpacity: -5,
+        bgColor: '#f59e0b',
+        textColor: '#b45309',
+        borderRadius: 30,
+      },
+    });
+    expect(normalized.sentenceHighlight.scale).toBe(1.15);
+    expect(normalized.sentenceHighlight.bgOpacity).toBe(0);
+    expect(normalized.sentenceHighlight.borderRadius).toBe(10);
+
+    const lowScale = normalizeOverlayAppearance({
+      sentenceHighlight: { scale: 0.4 },
+    });
+    expect(lowScale.sentenceHighlight.scale).toBe(0.85);
+
+    const lightTheme = resolveSentenceHighlightVisuals(
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight,
+      false,
+    );
+    expect(lightTheme.textColor).toBe('#0f172a');
+    expect(lightTheme.highlightStyle.backgroundColor).toBe('rgba(15, 23, 42, 0.1)');
+    expect(lightTheme.highlightStyle.fontSize).toBe('1em');
+
+    const darkTheme = resolveSentenceHighlightVisuals(
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight,
+      true,
+    );
+    expect(darkTheme.textColor).toBe('#f4f4f5');
+    expect(darkTheme.highlightStyle.backgroundColor).toBe('rgba(255, 255, 255, 0.1)');
+
+    const transparentCustom = resolveSentenceHighlightVisuals(
+      {
+        followTheme: false,
+        scale: 1.1,
+        bgColor: '#f43f5e',
+        bgOpacity: 0,
+        textColor: '#be123c',
+        borderRadius: 6,
+      },
+      false,
+    );
+    expect(transparentCustom.isTransparent).toBe(true);
+    expect(transparentCustom.highlightStyle.backgroundColor).toBe('transparent');
+    expect(transparentCustom.highlightStyle.color).toBe('#be123c');
+    expect(transparentCustom.highlightStyle.fontSize).toBe('1.1em');
+
+    // Compositing 0% fg returns backdrop unchanged; 100% returns fg unchanged
+    expect(compositeHexOverBackdrop('#000000', 0, '#ffffff')).toBe('#ffffff');
+    expect(compositeHexOverBackdrop('#000000', 100, '#ffffff')).toBe('#000000');
   });
 });

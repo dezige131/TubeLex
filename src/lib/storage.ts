@@ -167,6 +167,10 @@ export async function updateSettings(patch: Partial<UserSettings>): Promise<User
             ...current.appearance.floatingCard,
             ...(patch.appearance.floatingCard ?? {}),
           },
+          sentenceHighlight: {
+            ...current.appearance.sentenceHighlight,
+            ...(patch.appearance.sentenceHighlight ?? {}),
+          },
         })
       : current.appearance,
     ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,

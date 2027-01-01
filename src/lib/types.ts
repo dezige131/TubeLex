@@ -187,10 +187,20 @@ export interface FloatingCardAppearance {
   borderRadius: number; // 0..24
 }
 
+export interface SentenceHighlightAppearance {
+  followTheme: boolean;
+  scale: number;        // 0.85..1.15 (stays within inline sentence line height)
+  bgColor: string;      // #rrggbb
+  bgOpacity: number;    // 0..100
+  textColor: string;    // #rrggbb
+  borderRadius: number; // 0..10
+}
+
 export interface OverlayAppearanceSettings {
   inlineBar: InlineBarAppearance;
   inlinePopover: InlinePopoverAppearance;
   floatingCard: FloatingCardAppearance;
+  sentenceHighlight: SentenceHighlightAppearance;
 }
 
 export interface UserSettings {
