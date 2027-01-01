@@ -1,5 +1,6 @@
 import { browser, type Browser } from 'wxt/browser';
 import { normalizeOverlayAppearance } from './appearance';
+import { normalizeLogLevel } from './logger';
 import { buildVideoTimestampUrl } from './video-url';
 import { DEFAULT_SETTINGS, STORAGE_KEYS } from './constants';
 import type {
@@ -124,6 +125,7 @@ export function mergeSettings(raw: Partial<UserSettings> | undefined): UserSetti
       ...DEFAULT_SETTINGS.ai,
       ...(raw.ai ?? {}),
     },
+    logLevel: normalizeLogLevel(raw.logLevel, DEFAULT_SETTINGS.logLevel),
   };
 }
 
@@ -174,6 +176,10 @@ export async function updateSettings(patch: Partial<UserSettings>): Promise<User
         })
       : current.appearance,
     ai: patch.ai ? { ...current.ai, ...patch.ai } : current.ai,
+    logLevel:
+      patch.logLevel !== undefined
+        ? normalizeLogLevel(patch.logLevel, current.logLevel)
+        : current.logLevel,
   };
   await browser.storage.local.set({ [STORAGE_KEYS.SETTINGS]: next });
   return next;

@@ -1,4 +1,5 @@
 import { browser } from 'wxt/browser';
+import { createLogger } from './logger';
 import {
   parseYouTubeJson3WithDisplay,
   parseYouTubeXmlWithDisplay,
@@ -10,6 +11,8 @@ import {
   YT_SUBTITLES_CAPTURED_EVENT,
   YT_SUBTITLES_RESPONSE_EVENT,
 } from './youtube-ad';
+
+const logger = createLogger('yt-extractor');
 
 let bridgeInjectedPromise: Promise<void> | null = null;
 
@@ -25,9 +28,13 @@ export function ensureMainBridgeInjected(): Promise<void> {
     const script = document.createElement('script');
     script.src = browser.runtime.getURL('/youtube-main-bridge.js');
     script.dataset.tubelexBridge = '1';
-    script.onload = () => resolve();
+    script.onload = () => {
+      logger.debug('Injected YouTube main-world bridge script');
+      resolve();
+    };
     script.onerror = () => {
       bridgeInjectedPromise = null;
+      logger.error('Failed to inject YouTube main-world bridge script');
       reject(new Error('无法注入 YouTube 字幕桥接脚本'));
     };
     (document.head || document.documentElement).appendChild(script);
@@ -65,6 +72,7 @@ export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFe
 
   if (!raw?.ok) {
     if (raw?.reason === 'AD_PLAYING') {
+      logger.info('YouTube ad playing; deferring subtitle extraction', { videoId });
       return {
         status: 'ad_waiting',
         videoId,
@@ -72,12 +80,14 @@ export async function fetchYouTubeSubtitles(videoId: string): Promise<SubtitleFe
       };
     }
     if (raw?.reason === 'NO_ENGLISH_CAPTIONS') {
+      logger.info('No English captions available', { videoId });
       return {
         status: 'no_english',
         videoId,
         videoTitle: raw.videoTitle || document.title,
       };
     }
+    logger.warn('YouTube subtitle request failed', { videoId, reason: raw?.reason });
     return {
       status: 'error',
       message:

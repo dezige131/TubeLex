@@ -20,6 +20,7 @@ import {
   WORDLIST_EXCLUDE_OPTIONS,
 } from '../../lib/constants';
 import { resolveSystemDarkTheme } from '../../lib/format';
+import { initExtensionLogging } from '../../lib/log-store';
 import { getKnownWords, getSavedWords, getSettings, updateSettings } from '../../lib/storage';
 import type {
   LevelPreset,
@@ -35,6 +36,7 @@ export default function PopupApp() {
   const [isDark, setIsDark] = useState(false);
 
   useEffect(() => {
+    void initExtensionLogging('popup');
     Promise.all([getSettings(), getKnownWords(), getSavedWords()]).then(([s, known, saved]) => {
       setSettings(s);
       setKnownCount(known.size);

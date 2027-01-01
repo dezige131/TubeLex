@@ -1,5 +1,9 @@
 import { browser } from 'wxt/browser';
+import { initExtensionLogging } from '../lib/log-store';
+import { createLogger } from '../lib/logger';
 import type { AIConfig } from '../lib/types';
+
+const logger = createLogger('background');
 
 interface FetchAudioMsg {
   type: 'TUBELEX_FETCH_AUDIO';
@@ -53,8 +57,8 @@ async function handleFetchAudio(word: string, accent: 'us' | 'uk') {
         };
       }
     }
-  } catch {
-    // Fallback to Free Dictionary API audio below
+  } catch (err) {
+    logger.debug('Youdao audio fetch failed, trying dictionaryapi.dev fallback', { word, accent, err });
   }
 
   // Fallback: dictionaryapi.dev phonetic audio URL
@@ -82,8 +86,8 @@ async function handleFetchAudio(word: string, accent: 'us' | 'uk') {
         }
       }
     }
-  } catch {
-    // Let client fall back to Web Speech API
+  } catch (err) {
+    logger.debug('Fallback audio API failed, client will use Web Speech TTS', { word, accent, err });
   }
 
   return { ok: false };
@@ -92,6 +96,17 @@ async function handleFetchAudio(word: string, accent: 'us' | 'uk') {
 async function handleAIExplain(msg: AIExplainMsg) {
   const { aiConfig, items } = msg;
   const endpoint = `${aiConfig.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+  let endpointHost = aiConfig.baseUrl;
+  try {
+    endpointHost = new URL(endpoint).host;
+  } catch {
+    // keep raw baseUrl
+  }
+  logger.info('Sending AI explanation batch', {
+    host: endpointHost,
+    model: aiConfig.model.trim(),
+    wordCount: items.length,
+  });
 
   const promptLines = items.map(
     (item, idx) =>
@@ -123,6 +138,10 @@ async function handleAIExplain(msg: AIExplainMsg) {
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
+      logger.warn('AI API returned non-OK status', {
+        host: endpointHost,
+        status: resp.status,
+      });
       return {
         ok: false,
         error: `AI 接口错误 (${resp.status}): ${errText.slice(0, 160) || resp.statusText}`,
@@ -138,8 +157,13 @@ async function handleAIExplain(msg: AIExplainMsg) {
       .trim();
 
     const parsed = JSON.parse(cleaned) as Record<string, { meaning: string; note?: string }>;
+    logger.info('AI explanation batch succeeded', {
+      host: endpointHost,
+      resolvedCount: Object.keys(parsed).length,
+    });
     return { ok: true, data: parsed };
   } catch (err) {
+    logger.error('AI explanation request/parse failed', { host: endpointHost, err });
     return {
       ok: false,
       error: err instanceof Error ? err.message : '解析 AI 响应失败',
@@ -148,6 +172,8 @@ async function handleAIExplain(msg: AIExplainMsg) {
 }
 
 export default defineBackground(() => {
+  void initExtensionLogging('background');
+
   browser.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
     const msg = message as RuntimeMsg | undefined;
     if (!msg || typeof msg !== 'object') return false;

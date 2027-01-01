@@ -24,6 +24,16 @@ export type PlayerOverlayMode = 'floating' | 'inline' | 'off';
 
 export type InlineAnnotationStyle = 'ruby' | 'bracket';
 
+export type LogLevel = 'silent' | 'error' | 'warn' | 'info' | 'debug' | 'trace';
+
+export interface DiagnosticLogEntry {
+  ts: number;
+  level: Exclude<LogLevel, 'silent'>;
+  context: string;
+  module: string;
+  message: string;
+}
+
 /**
  * Compact tuple inside ecdict.compact.json.gz:
  * [phonetic, shortTranslation, tagMask, freqRank, collins]
@@ -226,6 +236,7 @@ export interface UserSettings {
   floatingPositionLocked: boolean;
   appearance: OverlayAppearanceSettings;
   ai: AIConfig;
+  logLevel: LogLevel;
 }
 
 export interface BackupPayload {
