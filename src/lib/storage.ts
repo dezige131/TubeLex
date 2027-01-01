@@ -586,7 +586,7 @@ export async function restoreBackupPayload(payload: unknown, mode: 'merge'|'repl
   for (const w of payload.knownWords) nextKnown.add(w.trim().toLowerCase());
   const nextSaved = mergeWordbooks(replace ? [] : saved, payload.savedWords);
   await saveRecoverySnapshot(previous);
-  await restoreLearning(payload.learning ?? { events: [], exposures: [] }, replace);
+  await restoreLearning(payload.learning, replace);
   try {
     await browser.storage.local.set({
       [STORAGE_KEYS.SETTINGS]: nextSettings,
@@ -594,7 +594,7 @@ export async function restoreBackupPayload(payload: unknown, mode: 'merge'|'repl
       [STORAGE_KEYS.SAVED_WORDS]: nextSaved,
     });
   } catch (err) {
-    await restoreLearning(learning ?? { events: [], exposures: [] }, true);
+    await restoreLearning(learning, true);
     throw err;
   }
 }

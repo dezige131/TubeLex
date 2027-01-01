@@ -2192,7 +2192,7 @@ export default function OptionsApp() {
                     <div>
                       <h3 className="text-[15px] font-bold">从备份恢复（JSON）</h3>
                       <p className="mt-1 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                        选择 TubeLex 备份文件先预览差异，可选择合并或覆盖恢复（兼容新旧版本）。
+                        选择 TubeLex 备份文件先预览差异，可选择合并或覆盖恢复。
                       </p>
                     </div>
                     <div>

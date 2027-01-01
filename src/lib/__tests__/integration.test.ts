@@ -37,11 +37,9 @@ const backup: BackupPayload = {
 };
 
 describe('备份、合并与语境', () => {
-  it('accepts both v1 legacy and v2 backups and rejects unsupported versions', () => {
+  it('only accepts the current backup format even when all data is present', () => {
     expect(() => checkBackup(backup)).not.toThrow();
-    const { learning: _omit, ...v1Backup } = backup;
-    expect(() => checkBackup({ ...v1Backup, schemaVersion: 1 })).not.toThrow();
-    for (const schemaVersion of [0, 3, '2', undefined]) {
+    for (const schemaVersion of [1, 3, '2', undefined]) {
       expect(() => checkBackup({ ...backup, schemaVersion })).toThrow('不支持此备份格式');
     }
   });

@@ -258,8 +258,8 @@ export interface UserSettings {
 }
 
 export interface BackupPayload {
-  schemaVersion: 1 | 2;
-  learning?: import('./learning').LearningData;
+  schemaVersion: 2;
+  learning: import('./learning').LearningData;
   exportedAt: string;
   settings: Omit<UserSettings, 'ai'> & { ai: Omit<AIConfig, 'apiKey'> & { apiKey?: string } };
   knownWords: string[];

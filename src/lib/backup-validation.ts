@@ -119,21 +119,16 @@ function settings(x: unknown): x is UserSettings {
 }
 
 export function checkBackup(x: unknown): asserts x is BackupPayload {
-  if (!object(x) || (x.schemaVersion !== 1 && x.schemaVersion !== 2)) {
+  if (!object(x) || x.schemaVersion !== 2) {
     throw new Error('不支持此备份格式，未更改本机记录');
   }
-  const learningValid =
-    x.schemaVersion === 1
-      ? x.learning === undefined || validateLearning(x.learning)
-      : validateLearning(x.learning);
-
   if (
     !settings(x.settings) ||
     !Array.isArray(x.knownWords) ||
     !x.knownWords.every(word) ||
     !Array.isArray(x.savedWords) ||
     !x.savedWords.every(saved) ||
-    !learningValid
+    !validateLearning(x.learning)
   ) {
     throw new Error('备份数据不完整或无效，未更改本机记录');
   }
