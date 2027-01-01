@@ -1,10 +1,12 @@
 import { fetchBilibiliSubtitles } from './bilibili-extractor';
 import type { SubtitleFetchOutcome } from './types';
 import { extractBilibiliVideoId } from './video-url';
+import { isYouTubeAdPlaying } from './youtube-ad';
 import {
   ensureMainBridgeInjected,
   extractVideoIdFromUrl,
   fetchYouTubeSubtitles,
+  onYouTubeSubtitlesCaptured,
 } from './youtube-extractor';
 
 export interface VideoSite {
@@ -17,6 +19,8 @@ export interface VideoSite {
   insertSidebar: (parent: Element, host: HTMLElement) => void;
   nativeCaptionSelector: string;
   isControlsVisible: (player: Element) => boolean;
+  isAdPlaying?: (player: Element) => boolean;
+  onPassiveSubtitlesCaptured?: (cb: (videoId: string) => void) => () => void;
 }
 
 export const youtube: VideoSite = {
@@ -38,6 +42,10 @@ export const youtube: VideoSite = {
   isControlsVisible(player) {
     return !player.classList.contains('ytp-autohide');
   },
+  isAdPlaying(player) {
+    return isYouTubeAdPlaying(player);
+  },
+  onPassiveSubtitlesCaptured: onYouTubeSubtitlesCaptured,
 };
 
 export const bilibili: VideoSite = {
