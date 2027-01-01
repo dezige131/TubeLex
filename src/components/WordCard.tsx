@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Check, Play, Sparkles, Star, Volume2 } from 'lucide-react';
+import type { ResolvedSentenceHighlightVisuals } from '../lib/appearance';
 import { playPronunciation } from '../lib/audio';
 import { formatTimestamp, splitHighlightedSentence } from '../lib/format';
 import type { AccentType, VideoVocabItem, WordOccurrence } from '../lib/types';
@@ -14,6 +15,7 @@ interface WordCardProps {
   isUpcoming?: boolean;
   aiEnabled: boolean;
   aiLoading?: boolean;
+  highlightVisuals?: ResolvedSentenceHighlightVisuals;
   onSeek: (startMs: number) => void;
   onMarkKnown: (lemma: string) => void;
   onToggleSave: (item: VideoVocabItem, occ?: WordOccurrence) => void;
@@ -29,6 +31,7 @@ export const WordCard: React.FC<WordCardProps> = ({
   isUpcoming = false,
   aiEnabled,
   aiLoading = false,
+  highlightVisuals,
   onSeek,
   onMarkKnown,
   onToggleSave,
@@ -68,12 +71,12 @@ export const WordCard: React.FC<WordCardProps> = ({
 
   return (
     <div
-      className={`group relative rounded-xl border p-3 transition-all duration-200 ${
+      className={`group relative rounded-xl p-3 transition-all duration-200 ${
         isActive
-          ? 'bg-rose-50/75 border-rose-300/90 shadow-sm ring-1 ring-rose-200/70 dark:bg-rose-500/[0.12] dark:border-rose-500/45 dark:ring-rose-500/20'
+          ? 'bg-white ring-1 ring-slate-900/25 shadow-sm dark:bg-[#242424] dark:ring-white/30'
           : isUpcoming
-            ? 'bg-amber-50/50 border-amber-200/80 dark:bg-amber-500/[0.07] dark:border-amber-500/25'
-            : 'bg-white border-slate-200/80 hover:border-slate-300 hover:shadow-sm dark:bg-[#1c1c20] dark:border-white/[0.07] dark:hover:border-white/[0.15]'
+            ? 'bg-white ring-1 ring-black/[0.08] dark:bg-[#202020] dark:ring-white/[0.12]'
+            : 'bg-white hover:shadow-sm dark:bg-[#212121] dark:hover:bg-[#262626]'
       }`}
     >
       {/* Status ribbon for live timeline */}
@@ -82,11 +85,13 @@ export const WordCard: React.FC<WordCardProps> = ({
           <span
             className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
               isActive
-                ? 'bg-rose-500 text-white'
-                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                : 'bg-black/[0.06] text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300'
             }`}
           >
-            {isActive && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
+            {isActive && (
+              <span className="w-1.5 h-1.5 rounded-full bg-white dark:bg-zinc-950 animate-pulse" />
+            )}
             {isActive ? '正在播放' : '即将出现'}
           </span>
         </div>
@@ -115,8 +120,8 @@ export const WordCard: React.FC<WordCardProps> = ({
               title={`播放${accent === 'uk' ? '英式' : '美式'}发音`}
               className={`inline-flex items-center justify-center w-6 h-6 rounded-full transition-colors ${
                 playingAudio
-                  ? 'bg-rose-500 text-white scale-95'
-                  : 'text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:text-zinc-400 dark:hover:text-rose-400 dark:hover:bg-rose-500/15'
+                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-950 scale-95'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.1]'
               }`}
             >
               <Volume2 className="w-3.5 h-3.5" />
@@ -135,7 +140,7 @@ export const WordCard: React.FC<WordCardProps> = ({
                 onAIExplainSingle(item);
               }}
               title="AI 语境精解"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-violet-600 hover:bg-violet-50 dark:text-zinc-400 dark:hover:text-violet-300 dark:hover:bg-violet-500/15 transition-colors disabled:opacity-40"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08] transition-colors disabled:opacity-40"
             >
               <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`} />
             </button>
@@ -149,8 +154,8 @@ export const WordCard: React.FC<WordCardProps> = ({
             title={isSaved ? '移出生词本' : '收藏到生词本'}
             className={`p-1.5 rounded-lg transition-colors ${
               isSaved
-                ? 'text-amber-500 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/15 dark:hover:bg-amber-500/25'
-                : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-amber-400 dark:hover:bg-white/[0.06]'
+                ? 'text-slate-900 bg-black/[0.06] hover:bg-black/[0.1] dark:text-zinc-100 dark:bg-white/[0.1] dark:hover:bg-white/[0.16]'
+                : 'text-slate-400 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08]'
             }`}
           >
             <Star className={`w-3.5 h-3.5 ${isSaved ? 'fill-current' : ''}`} />
@@ -162,7 +167,7 @@ export const WordCard: React.FC<WordCardProps> = ({
               onMarkKnown(item.lemma);
             }}
             title="标为已掌握（以后不再显示）"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:text-zinc-400 dark:hover:text-emerald-400 dark:hover:bg-emerald-500/15 transition-colors"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08] transition-colors"
           >
             <Check className="w-3.5 h-3.5" />
           </button>
@@ -171,13 +176,13 @@ export const WordCard: React.FC<WordCardProps> = ({
 
       {/* AI Contextual Meaning (if available) */}
       {item.aiExplanation && (
-        <div className="mt-1.5 rounded-lg px-2 py-1.5 bg-violet-50/90 border border-violet-200/70 dark:bg-violet-500/[0.12] dark:border-violet-500/25">
-          <div className="flex items-center gap-1 text-[12.5px] font-medium text-violet-900 dark:text-violet-200">
-            <Sparkles className="w-3 h-3 text-violet-500 shrink-0" />
+        <div className="mt-1.5 rounded-lg px-2.5 py-1.5 bg-[#f4f5f7] dark:bg-white/[0.06]">
+          <div className="flex items-center gap-1 text-[12.5px] font-medium text-slate-900 dark:text-zinc-100">
+            <Sparkles className="w-3 h-3 text-slate-500 dark:text-zinc-400 shrink-0" />
             <span>{item.aiExplanation.meaning}</span>
           </div>
           {item.aiExplanation.note && (
-            <p className="mt-0.5 text-[11px] text-violet-700/85 dark:text-violet-300/80 leading-snug">
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-zinc-400 leading-snug">
               {item.aiExplanation.note}
             </p>
           )}
@@ -217,7 +222,7 @@ export const WordCard: React.FC<WordCardProps> = ({
               onSeek(timestampMs);
             }}
             title="跳转到视频此处"
-            className="inline-flex items-center gap-1 text-[11px] font-mono font-medium px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 hover:bg-rose-500 hover:text-white dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-rose-500 dark:hover:text-white transition-colors"
+            className="inline-flex items-center gap-1 text-[11px] font-mono font-medium px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-900 hover:text-white dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-zinc-100 dark:hover:text-zinc-950 transition-colors"
           >
             <Play className="w-2.5 h-2.5 fill-current" />
             {formatTimestamp(timestampMs)}
@@ -230,13 +235,18 @@ export const WordCard: React.FC<WordCardProps> = ({
         <button
           type="button"
           onClick={() => onSeek(timestampMs)}
-          className="mt-2 w-full text-left text-[12px] leading-relaxed px-2.5 py-1.5 rounded-lg bg-slate-50/90 hover:bg-slate-100/90 text-slate-600 dark:bg-black/25 dark:hover:bg-black/40 dark:text-zinc-400 border border-slate-100 dark:border-white/[0.04] transition-colors"
+          className="mt-2 w-full text-left text-[12px] leading-relaxed px-2.5 py-1.5 rounded-lg bg-[#f4f5f7] hover:bg-[#eceef1] text-slate-600 dark:bg-white/[0.04] dark:hover:bg-white/[0.08] dark:text-zinc-400 transition-colors"
         >
           {segments.map((seg, i) =>
             seg.highlighted ? (
               <span
                 key={i}
-                className="font-semibold text-rose-600 dark:text-rose-300 bg-rose-100/75 dark:bg-rose-500/20 px-0.5 rounded"
+                style={highlightVisuals?.highlightStyle}
+                className={
+                  highlightVisuals
+                    ? 'font-semibold'
+                    : 'font-semibold text-slate-900 dark:text-zinc-100 bg-black/[0.07] dark:bg-white/[0.12] px-1 rounded'
+                }
               >
                 {seg.text}
               </span>

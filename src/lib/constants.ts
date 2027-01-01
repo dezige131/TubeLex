@@ -207,6 +207,14 @@ export const DEFAULT_OVERLAY_APPEARANCE: OverlayAppearanceSettings = {
     blurPx: 12,
     borderRadius: 12,
   },
+  sentenceHighlight: {
+    followTheme: true,
+    scale: 1,
+    bgColor: '#0f172a',
+    bgOpacity: 10,
+    textColor: '#0f172a',
+    borderRadius: 4,
+  },
 };
 
 export const DEFAULT_SETTINGS: UserSettings = {

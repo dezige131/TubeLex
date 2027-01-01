@@ -10,6 +10,7 @@ import {
   Star,
   Volume2,
 } from 'lucide-react';
+import type { ResolvedSentenceHighlightVisuals } from '../lib/appearance';
 import { playPronunciation } from '../lib/audio';
 import { formatTimestamp, splitHighlightedSentence } from '../lib/format';
 import type { AccentType, VideoVocabItem } from '../lib/types';
@@ -19,6 +20,7 @@ interface FlashcardViewProps {
   items: VideoVocabItem[];
   accent: AccentType;
   savedLemmas: Set<string>;
+  highlightVisuals?: ResolvedSentenceHighlightVisuals;
   onMarkKnown: (lemma: string) => void;
   onToggleSave: (item: VideoVocabItem) => void;
   onSeek: (startMs: number) => void;
@@ -29,6 +31,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
   items,
   accent,
   savedLemmas,
+  highlightVisuals,
   onMarkKnown,
   onToggleSave,
   onSeek,
@@ -78,7 +81,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
   if (items.length === 0 || completed || !current) {
     return (
       <div className="flex flex-col items-center justify-center text-center py-10 px-5">
-        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mb-3">
+        <div className="w-12 h-12 rounded-2xl bg-black/[0.06] text-slate-800 dark:bg-white/[0.08] dark:text-zinc-100 flex items-center justify-center mb-3">
           <Check className="w-6 h-6" />
         </div>
         <h3 className="text-[15px] font-bold text-slate-900 dark:text-zinc-100">
@@ -98,7 +101,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
                 setRevealed(false);
                 setCompleted(false);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium border border-slate-200 text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/[0.06] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-white text-slate-700 hover:bg-black/[0.05] dark:bg-white/[0.07] dark:text-zinc-200 dark:hover:bg-white/[0.12] transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               再刷一遍
@@ -107,7 +110,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
           <button
             type="button"
             onClick={onFinishToWatch}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold bg-rose-500 hover:bg-rose-600 text-white shadow-sm transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 transition-colors"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
             切到随播时间轴
@@ -133,16 +136,16 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
           速刷进度 <strong className="text-slate-800 dark:text-zinc-100">{index + 1}</strong> /{' '}
           {items.length}
         </span>
-        <div className="w-28 h-1.5 rounded-full bg-slate-200/80 dark:bg-white/10 overflow-hidden">
+        <div className="w-28 h-1.5 rounded-full bg-black/[0.07] dark:bg-white/10 overflow-hidden">
           <div
-            className="h-full bg-gradient-to-r from-rose-500 to-violet-500 rounded-full transition-all duration-300"
+            className="h-full bg-slate-800 dark:bg-zinc-200 rounded-full transition-all duration-300"
             style={{ width: `${progressPct}%` }}
           />
         </div>
       </div>
 
-      {/* Main Flashcard */}
-      <div className="rounded-2xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50/70 dark:from-[#202026] dark:to-[#18181c] dark:border-white/10 p-4 shadow-sm">
+      {/* Main Flashcard (flat inside tonal panel, no double-nested card border) */}
+      <div className="px-1 py-1">
         <div className="flex items-start justify-between gap-2">
           <ExamTagBadges tags={current.entry.tags} />
           <div className="flex items-center gap-1">
@@ -152,8 +155,8 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
               title={isSaved ? '移出生词本' : '收藏到生词本'}
               className={`p-1.5 rounded-lg transition-colors ${
                 isSaved
-                  ? 'text-amber-500 bg-amber-50 dark:bg-amber-500/15'
-                  : 'text-slate-400 hover:text-amber-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                  ? 'text-slate-900 bg-black/[0.06] dark:text-zinc-100 dark:bg-white/[0.1]'
+                  : 'text-slate-400 hover:text-slate-800 hover:bg-black/[0.05] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08]'
               }`}
             >
               <Star className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
@@ -162,7 +165,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
               type="button"
               onClick={() => onSeek(current.firstStartMs)}
               title="跳到视频原处试听"
-              className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-1 rounded-lg bg-slate-100 text-slate-600 hover:bg-rose-500 hover:text-white dark:bg-white/[0.07] dark:text-zinc-300 dark:hover:bg-rose-500 transition-colors"
+              className="inline-flex items-center gap-1 text-[11px] font-mono px-2 py-1 rounded-lg bg-white text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:bg-white/[0.07] dark:text-zinc-300 dark:hover:bg-white/[0.14] dark:hover:text-zinc-100 transition-colors"
             >
               <Play className="w-2.5 h-2.5 fill-current" />
               {formatTimestamp(current.firstStartMs)}
@@ -171,7 +174,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
         </div>
 
         {/* Center Headword */}
-        <div className="my-4 text-center">
+        <div className="my-5 text-center">
           <div className="text-[24px] font-extrabold tracking-tight text-slate-900 dark:text-white">
             {current.lemma}
           </div>
@@ -184,7 +187,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
             <button
               type="button"
               onClick={() => playPronunciation(current.lemma, accent)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-rose-50 text-rose-600 hover:bg-rose-100 dark:bg-rose-500/15 dark:text-rose-300 dark:hover:bg-rose-500/25 transition-colors"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-medium bg-white text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.14] dark:hover:text-zinc-100 transition-colors"
             >
               <Volume2 className="w-3.5 h-3.5" />
               {accent === 'uk' ? '英音' : '美音'}
@@ -194,12 +197,21 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
 
         {/* Context Sentence Clue */}
         {current.sampleSentence && (
-          <div className="rounded-xl px-3 py-2 bg-slate-100/80 dark:bg-black/30 text-[12.5px] leading-relaxed text-slate-600 dark:text-zinc-300 border border-slate-200/60 dark:border-white/[0.05]">
+          <div className="rounded-xl px-3 py-2 bg-transparent text-center text-balance text-[12.5px] leading-relaxed text-slate-600 dark:text-zinc-300">
             {segments.map((seg, i) =>
               seg.highlighted ? (
                 <span
                   key={i}
-                  className="font-semibold text-rose-600 dark:text-rose-300 underline decoration-rose-400/60 underline-offset-2"
+                  style={highlightVisuals?.highlightStyle}
+                  className={
+                    highlightVisuals
+                      ? `font-semibold${
+                          highlightVisuals.isTransparent
+                            ? ' underline decoration-current underline-offset-2'
+                            : ''
+                        }`
+                      : 'font-semibold text-slate-900 dark:text-zinc-100 underline decoration-slate-400/80 dark:decoration-zinc-500 underline-offset-2'
+                  }
                 >
                   {seg.text}
                 </span>
@@ -211,20 +223,20 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
         )}
 
         {/* Answer Reveal Area */}
-        <div className="mt-3">
+        <div className="mt-2.5">
           {revealed ? (
-            <div className="animate-fade-in rounded-xl p-3 bg-white dark:bg-white/[0.04] border border-slate-200/80 dark:border-white/[0.08]">
+            <div className="animate-fade-in rounded-xl px-3 py-2.5 bg-transparent text-center">
               {current.aiExplanation && (
-                <div className="mb-1.5 flex items-center gap-1.5 text-[13px] font-semibold text-violet-700 dark:text-violet-300">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <div className="mb-1.5 flex items-center justify-center gap-1.5 text-[13px] font-semibold text-slate-900 dark:text-zinc-100">
+                  <Sparkles className="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400 shrink-0" />
                   <span>{current.aiExplanation.meaning}</span>
                 </div>
               )}
-              <div className="text-[13.5px] font-medium text-slate-800 dark:text-zinc-100 leading-snug">
+              <div className="text-[13.5px] font-medium text-slate-800 dark:text-zinc-100 leading-snug text-balance">
                 {current.entry.translation}
               </div>
               {current.aiExplanation?.note && (
-                <div className="mt-1 text-[11.5px] text-slate-500 dark:text-zinc-400">
+                <div className="mt-1 text-[11.5px] text-slate-500 dark:text-zinc-400 text-balance">
                   {current.aiExplanation.note}
                 </div>
               )}
@@ -236,7 +248,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
                 setRevealed(true);
                 playPronunciation(current.lemma, accent);
               }}
-              className="w-full py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-white/15 text-[12.5px] font-medium text-slate-600 dark:text-zinc-300 hover:border-rose-400 hover:text-rose-600 dark:hover:border-rose-400/60 dark:hover:text-rose-300 flex items-center justify-center gap-1.5 transition-colors"
+              className="w-full py-2.5 rounded-xl bg-transparent hover:bg-black/[0.04] text-[12.5px] font-medium text-slate-500 hover:text-slate-900 dark:hover:bg-white/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 flex items-center justify-center gap-1.5 transition-colors"
             >
               <Eye className="w-3.5 h-3.5" />
               点击查看释义并朗读
@@ -246,31 +258,34 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
       </div>
 
       {/* Bottom Controls */}
-      <div className="grid grid-cols-12 gap-2">
+      <div className="grid grid-cols-3 gap-2">
         <button
           type="button"
           disabled={index === 0}
           onClick={goPrev}
           title="上一个"
-          className="col-span-2 py-2 rounded-xl border border-slate-200 dark:border-white/10 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-white/[0.06] disabled:opacity-35 flex items-center justify-center transition-colors"
+          aria-label="上一个"
+          className="py-2 rounded-xl bg-white text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.12] dark:hover:text-zinc-100 disabled:opacity-35 disabled:pointer-events-none flex items-center justify-center transition-colors"
         >
           <ChevronLeft className="w-4 h-4" />
         </button>
         <button
           type="button"
           onClick={handleMarkKnownAndAdvance}
-          className="col-span-5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 font-semibold text-[12.5px] flex items-center justify-center gap-1 transition-colors"
+          title="已掌握，过滤"
+          aria-label="已掌握，过滤"
+          className="py-2 rounded-xl bg-white text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.12] dark:hover:text-zinc-100 flex items-center justify-center transition-colors"
         >
-          <Check className="w-3.5 h-3.5" />
-          已掌握，过滤
+          <Check className="w-4 h-4" />
         </button>
         <button
           type="button"
           onClick={goNext}
-          className="col-span-5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-semibold text-[12.5px] flex items-center justify-center gap-1 shadow-sm transition-colors"
+          title="保留生词，下一个"
+          aria-label="保留生词，下一个"
+          className="py-2 rounded-xl bg-white text-slate-600 hover:bg-slate-200/70 hover:text-slate-900 dark:bg-white/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.12] dark:hover:text-zinc-100 flex items-center justify-center transition-colors"
         >
-          保留生词
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="w-4 h-4" />
         </button>
       </div>
     </div>

@@ -4,6 +4,7 @@ import type {
   InlineBarAppearance,
   InlinePopoverAppearance,
   OverlayAppearanceSettings,
+  SentenceHighlightAppearance,
 } from './types';
 
 const SHORT_HEX_RE = /^#?([0-9a-f]{3})$/i;
@@ -42,6 +43,23 @@ export function hexToRgba(hex: string, opacityPct: number): string {
   const [r, g, b] = hexToRgb(hex);
   const alpha = Math.round(clampNumber(opacityPct, 0, 100, 100)) / 100;
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * Alpha-composite an RGBA hex color over an opaque backdrop hex for accurate WCAG contrast checks.
+ */
+export function compositeHexOverBackdrop(
+  fgHex: string,
+  opacityPct: number,
+  backdropHex: string,
+): string {
+  const [fr, fg, fb] = hexToRgb(fgHex);
+  const [br, bg, bb] = hexToRgb(backdropHex);
+  const alpha = clampNumber(opacityPct, 0, 100, 100) / 100;
+  const r = Math.round(fr * alpha + br * (1 - alpha));
+  const g = Math.round(fg * alpha + bg * (1 - alpha));
+  const b = Math.round(fb * alpha + bb * (1 - alpha));
+  return `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`;
 }
 
 /**
@@ -89,12 +107,14 @@ export function normalizeOverlayAppearance(
     inlineBar: Partial<InlineBarAppearance>;
     inlinePopover: Partial<InlinePopoverAppearance>;
     floatingCard: Partial<FloatingCardAppearance>;
+    sentenceHighlight: Partial<SentenceHighlightAppearance>;
   }>,
 ): OverlayAppearanceSettings {
   const def = DEFAULT_OVERLAY_APPEARANCE;
   const ib = raw?.inlineBar;
   const ip = raw?.inlinePopover;
   const fc = raw?.floatingCard;
+  const sh = raw?.sentenceHighlight;
 
   const ibBlurPx = normalizeBlurPx(ib?.blurPx, ib?.blur, def.inlineBar.blurPx);
   const ipBlurPx = normalizeBlurPx(ip?.blurPx, ip?.blur, def.inlinePopover.blurPx);
@@ -142,6 +162,18 @@ export function normalizeOverlayAppearance(
       blurPx: fcBlurPx,
       borderRadius: Math.round(
         clampNumber(fc?.borderRadius, 0, 24, def.floatingCard.borderRadius),
+      ),
+    },
+    sentenceHighlight: {
+      followTheme:
+        typeof sh?.followTheme === 'boolean' ? sh.followTheme : def.sentenceHighlight.followTheme,
+      scale:
+        Math.round(clampNumber(sh?.scale, 0.85, 1.15, def.sentenceHighlight.scale) * 100) / 100,
+      bgColor: normalizeHexColor(sh?.bgColor, def.sentenceHighlight.bgColor),
+      bgOpacity: Math.round(clampNumber(sh?.bgOpacity, 0, 100, def.sentenceHighlight.bgOpacity)),
+      textColor: normalizeHexColor(sh?.textColor, def.sentenceHighlight.textColor),
+      borderRadius: Math.round(
+        clampNumber(sh?.borderRadius, 0, 10, def.sentenceHighlight.borderRadius),
       ),
     },
   };
@@ -425,6 +457,160 @@ function buildCardVisuals(opts: {
     progressTrackColor: lightSurface ? 'rgba(15, 23, 42, 0.1)' : 'rgba(255, 255, 255, 0.1)',
   };
 }
+
+export interface ResolvedSentenceHighlightVisuals {
+  bgColor: string;
+  bgOpacity: number;
+  textColor: string;
+  scale: number;
+  borderRadius: number;
+  isTransparent: boolean;
+  highlightStyle: {
+    backgroundColor: string;
+    color: string;
+    fontSize: string;
+    lineHeight: number;
+    borderRadius: string;
+    padding: string;
+  };
+}
+
+export function resolveEffectiveSentenceHighlightColors(
+  appearance: SentenceHighlightAppearance,
+  isDark: boolean,
+): { bgColor: string; textColor: string } {
+  if (appearance.followTheme) {
+    return isDark
+      ? { bgColor: '#ffffff', textColor: '#f4f4f5' }
+      : { bgColor: '#0f172a', textColor: '#0f172a' };
+  }
+  return {
+    bgColor: normalizeHexColor(
+      appearance.bgColor,
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight.bgColor,
+    ),
+    textColor: normalizeHexColor(
+      appearance.textColor,
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight.textColor,
+    ),
+  };
+}
+
+export function resolveSentenceHighlightVisuals(
+  appearance: SentenceHighlightAppearance,
+  isDark: boolean,
+): ResolvedSentenceHighlightVisuals {
+  const { bgColor, textColor } = resolveEffectiveSentenceHighlightColors(appearance, isDark);
+  const bgOpacity = Math.round(
+    clampNumber(appearance.bgOpacity, 0, 100, DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight.bgOpacity),
+  );
+  const scale = clampNumber(
+    appearance.scale,
+    0.85,
+    1.15,
+    DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight.scale,
+  );
+  const borderRadius = Math.round(
+    clampNumber(
+      appearance.borderRadius,
+      0,
+      10,
+      DEFAULT_OVERLAY_APPEARANCE.sentenceHighlight.borderRadius,
+    ),
+  );
+  const isTransparent = bgOpacity <= 0;
+
+  return {
+    bgColor,
+    bgOpacity,
+    textColor,
+    scale,
+    borderRadius,
+    isTransparent,
+    highlightStyle: {
+      backgroundColor: isTransparent ? 'transparent' : hexToRgba(bgColor, bgOpacity),
+      color: textColor,
+      fontSize: `${scale}em`,
+      lineHeight: 1.15,
+      borderRadius: `${borderRadius}px`,
+      padding: isTransparent ? '0 1px' : '0.06em 0.3em',
+    },
+  };
+}
+
+export interface SentenceHighlightPreset {
+  id: string;
+  label: string;
+  swatch: [string, string]; // [bg, text]
+  followTheme?: boolean;
+  bgColor: string;
+  bgOpacity: number;
+  textColor: string;
+  borderRadius: number;
+}
+
+export const SENTENCE_HIGHLIGHT_PRESETS: SentenceHighlightPreset[] = [
+  {
+    id: 'follow-theme',
+    label: '跟随主题',
+    swatch: ['#e2e8f0', '#0f172a'],
+    followTheme: true,
+    bgColor: '#0f172a',
+    bgOpacity: 10,
+    textColor: '#0f172a',
+    borderRadius: 4,
+  },
+  {
+    id: 'soft-ink',
+    label: '素雅墨灰',
+    swatch: ['#cbd5e1', '#0f172a'],
+    followTheme: false,
+    bgColor: '#0f172a',
+    bgOpacity: 12,
+    textColor: '#0f172a',
+    borderRadius: 4,
+  },
+  {
+    id: 'warm-amber',
+    label: '暖琥珀标',
+    swatch: ['#fef3c7', '#b45309'],
+    followTheme: false,
+    bgColor: '#f59e0b',
+    bgOpacity: 20,
+    textColor: '#b45309',
+    borderRadius: 4,
+  },
+  {
+    id: 'rose-marker',
+    label: '柔莓荧光',
+    swatch: ['#ffe4e6', '#be123c'],
+    followTheme: false,
+    bgColor: '#f43f5e',
+    bgOpacity: 16,
+    textColor: '#be123c',
+    borderRadius: 4,
+  },
+  {
+    id: 'sky-marker',
+    label: '晴空浅蓝',
+    swatch: ['#e0f2fe', '#0369a1'],
+    followTheme: false,
+    bgColor: '#0ea5e9',
+    bgOpacity: 16,
+    textColor: '#0369a1',
+    borderRadius: 4,
+  },
+  {
+    id: 'mint-marker',
+    label: '森系薄荷',
+    swatch: ['#d1fae5', '#047857'],
+    followTheme: false,
+    bgColor: '#10b981',
+    bgOpacity: 16,
+    textColor: '#047857',
+    borderRadius: 4,
+  },
+];
 
 export interface InlineBarPreset {
   id: string;

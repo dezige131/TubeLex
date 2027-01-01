@@ -3,25 +3,24 @@ import {
   ArrowDownToLine,
   BookOpen,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
-  Eye,
-  EyeOff,
   Layers,
   Moon,
-  Move,
   Palette,
   RefreshCw,
   Search,
   Settings,
   SlidersHorizontal,
   Sparkles,
-  Subtitles,
   Sun,
   Monitor,
   Volume2,
 } from 'lucide-react';
 import { isAIConfigured } from '../lib/ai';
+import { resolveSentenceHighlightVisuals } from '../lib/appearance';
 import {
   EXAM_WORDLIST_OPTIONS,
   isExcludeShadowingTargets,
@@ -30,7 +29,6 @@ import {
 } from '../lib/constants';
 import type {
   ExamTag,
-  PlayerOverlayMode,
   SidebarTab,
   SortMode,
   SubtitleTrackResult,
@@ -40,6 +38,7 @@ import type {
   WordOccurrence,
 } from '../lib/types';
 import { FlashcardView } from './FlashcardView';
+import { OverlayModeMenu } from './OverlayModeMenu';
 import { WordCard } from './WordCard';
 
 export type PanelStatus = 'loading' | 'ad_waiting' | 'ready' | 'no_english' | 'error';
@@ -70,29 +69,7 @@ interface SidebarPanelProps {
   onOpenOptions: (tab?: string) => void;
 }
 
-const NEXT_OVERLAY_MODE: Record<PlayerOverlayMode, PlayerOverlayMode> = {
-  floating: 'inline',
-  inline: 'off',
-  off: 'floating',
-};
-
-const OVERLAY_MODE_META: Record<
-  PlayerOverlayMode,
-  { shortLabel: string; title: string }
-> = {
-  floating: {
-    shortLabel: '悬浮',
-    title: '当前：悬浮生词条（点击切换为行内注释字幕）',
-  },
-  inline: {
-    shortLabel: '行内',
-    title: '当前：行内注释字幕（点击关闭播放器内显示）',
-  },
-  off: {
-    shortLabel: '关闭',
-    title: '当前：已关闭播放器内显示（点击开启悬浮生词条）',
-  },
-};
+const PREVIEW_PAGE_SIZE = 5;
 
 const NEXT_THEME: Record<ThemePreference, ThemePreference> = {
   auto: 'light',
@@ -134,14 +111,21 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   const [activeTab, setActiveTab] = useState<SidebarTab>('preview');
   const [showFilters, setShowFilters] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [previewPage, setPreviewPage] = useState(1);
   const [autoFollow, setAutoFollow] = useState(true);
 
+  const previewListRef = useRef<HTMLDivElement | null>(null);
   const timelineContainerRef = useRef<HTMLDivElement | null>(null);
   const activeItemRef = useRef<HTMLDivElement | null>(null);
   const userScrollTimerRef = useRef<number | null>(null);
   const isProgrammaticScrollRef = useRef(false);
 
   const aiEnabled = isAIConfigured(settings.ai);
+
+  const sentenceHighlightVisuals = useMemo(
+    () => resolveSentenceHighlightVisuals(settings.appearance.sentenceHighlight, isDark),
+    [settings.appearance.sentenceHighlight, isDark],
+  );
 
   const itemByLemma = useMemo(() => {
     const map = new Map<string, VideoVocabItem>();
@@ -159,6 +143,35 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
         (it.aiExplanation?.meaning.toLowerCase().includes(q) ?? false),
     );
   }, [items, searchQuery]);
+
+  const previewTotalPages = Math.max(
+    1,
+    Math.ceil(filteredPreviewItems.length / PREVIEW_PAGE_SIZE),
+  );
+  const currentPreviewPage = Math.min(previewPage, previewTotalPages);
+
+  const paginatedPreviewItems = useMemo(() => {
+    const start = (currentPreviewPage - 1) * PREVIEW_PAGE_SIZE;
+    return filteredPreviewItems.slice(start, start + PREVIEW_PAGE_SIZE);
+  }, [filteredPreviewItems, currentPreviewPage]);
+
+  useEffect(() => {
+    setPreviewPage(1);
+    previewListRef.current?.scrollTo({ top: 0 });
+  }, [searchQuery, settings.sortMode, settings.filterMode, settings.levelPreset, track?.videoId]);
+
+  useEffect(() => {
+    if (previewPage > previewTotalPages) {
+      setPreviewPage(previewTotalPages);
+    }
+  }, [previewPage, previewTotalPages]);
+
+  const goToPreviewPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(previewTotalPages, nextPage));
+    if (clamped === currentPreviewPage) return;
+    setPreviewPage(clamped);
+    previewListRef.current?.scrollTo({ top: 0 });
+  };
 
   // Determine current active index & upcoming indices in timeline
   const { activeTimelineIdx, upcomingIndices } = useMemo(() => {
@@ -237,7 +250,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
   if (status === 'no_english') {
     return (
       <div className={isDark ? 'dark' : ''}>
-        <div className="mb-3 rounded-2xl border border-slate-200/80 bg-white/95 dark:bg-[#161619] dark:border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm">
+        <div className="mb-3 rounded-2xl border border-black/[0.06] bg-[#f8f9fa] dark:bg-[#161616] dark:border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="w-5 h-5 rounded-md bg-gradient-to-br from-rose-500 to-violet-600 text-white text-[11px] font-bold flex items-center justify-center shrink-0">
               T
@@ -251,7 +264,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               type="button"
               onClick={onRefresh}
               title="重新检测字幕"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-white/[0.08] transition-colors"
             >
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
@@ -259,7 +272,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               type="button"
               onClick={() => onOpenOptions()}
               title="打开生词本与设置"
-              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-200 dark:hover:bg-white/[0.08] transition-colors"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
@@ -271,9 +284,9 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
 
   return (
     <div className={isDark ? 'dark' : ''} style={{ colorScheme: isDark ? 'dark' : 'light' }}>
-      <div className="mb-3 rounded-2xl border border-slate-200/90 bg-white text-slate-900 shadow-sm overflow-hidden dark:bg-[#16161a] dark:border-white/[0.09] dark:text-zinc-100 transition-colors">
+      <div className="mb-3 rounded-2xl border border-black/[0.06] bg-[#f8f9fa] text-slate-900 overflow-hidden dark:bg-[#161616] dark:border-white/[0.08] dark:text-zinc-100 transition-colors">
         {/* Top Brand Header */}
-        <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-gradient-to-r from-slate-50/90 via-white to-rose-50/40 dark:from-[#1b1b20] dark:via-[#18181c] dark:to-rose-950/20 border-b border-slate-200/70 dark:border-white/[0.07]">
+        <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-black/[0.06] dark:border-white/[0.07]">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-6 h-6 rounded-lg bg-gradient-to-br from-rose-500 to-violet-600 text-white text-[12px] font-black flex items-center justify-center shadow-sm shrink-0">
               T
@@ -283,22 +296,6 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                 <span className="text-[13.5px] font-bold tracking-tight text-slate-900 dark:text-white">
                   TubeLex
                 </span>
-                {status === 'ready' && (
-                  <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10.5px] font-semibold bg-rose-500/[0.12] text-rose-600 dark:bg-rose-500/20 dark:text-rose-300">
-                    {items.length} 生词
-                  </span>
-                )}
-                {track && (
-                  <span
-                    className={`hidden sm:inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium ${
-                      track.isAutoGenerated
-                        ? 'bg-amber-500/[0.12] text-amber-700 dark:text-amber-300'
-                        : 'bg-emerald-500/[0.12] text-emerald-700 dark:text-emerald-300'
-                    }`}
-                  >
-                    {track.isAutoGenerated ? '自动字幕' : '人工字幕'}
-                  </span>
-                )}
                 {status === 'ready' && isAdPlaying && (
                   <span
                     title="广告播放中，已自动暂停播放器叠加层"
@@ -313,79 +310,32 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
           </div>
 
           {/* Header Toolbar Icons */}
-          <div className="flex flex-auto items-center justify-between gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() =>
                 onUpdateSettings({ accent: settings.accent === 'us' ? 'uk' : 'us' })
               }
               title="切换美音 / 英音"
-              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold text-slate-600 hover:bg-slate-200/70 dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
+              className="inline-flex items-center gap-0.5 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold text-slate-600 hover:bg-black/[0.06] dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
             >
               <Volume2 className="w-3 h-3" />
               {settings.accent === 'uk' ? 'UK' : 'US'}
             </button>
-            <button
-              type="button"
-              onClick={() =>
-                onUpdateSettings({
-                  playerOverlayMode: NEXT_OVERLAY_MODE[settings.playerOverlayMode],
-                })
-              }
-              title={OVERLAY_MODE_META[settings.playerOverlayMode].title}
-              className={`inline-flex items-center gap-1 px-1.5 py-1 rounded-lg text-[10.5px] font-semibold transition-colors ${
-                settings.playerOverlayMode === 'inline'
-                  ? 'text-violet-700 bg-violet-50 dark:text-violet-300 dark:bg-violet-500/15'
-                  : settings.playerOverlayMode === 'floating'
-                    ? 'text-rose-600 bg-rose-50 dark:text-rose-300 dark:bg-rose-500/15'
-                    : 'text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              {settings.playerOverlayMode === 'inline' ? (
-                <Subtitles className="w-3.5 h-3.5" />
-              ) : settings.playerOverlayMode === 'floating' ? (
-                <Eye className="w-3.5 h-3.5" />
-              ) : (
-                <EyeOff className="w-3.5 h-3.5" />
-              )}
-              <span>{OVERLAY_MODE_META[settings.playerOverlayMode].shortLabel}</span>
-            </button>
-            {settings.playerOverlayMode === 'inline' ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onUpdateSettings({
-                    inlineStyle: settings.inlineStyle === 'ruby' ? 'bracket' : 'ruby',
-                  })
-                }
-                title={
-                  settings.inlineStyle === 'ruby'
-                    ? '当前：词顶注音（点击切换行内夹注）'
-                    : '当前：行内夹注（点击切换词顶注音）'
-                }
-                className="px-1.5 py-1 rounded-lg text-[10.5px] font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 dark:text-amber-300 dark:bg-amber-500/15 dark:hover:bg-amber-500/25 transition-colors"
-              >
-                {settings.inlineStyle === 'ruby' ? '顶注' : '夹注'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={onTogglePositioningMode}
-                title={positioningMode ? '完成悬浮窗位置调整' : '在视频画面上拖动调整悬浮窗位置'}
-                className={`p-1.5 rounded-lg transition-colors ${
-                  positioningMode
-                    ? 'text-white bg-rose-500 shadow-sm'
-                    : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
-                }`}
-              >
-                <Move className="w-3.5 h-3.5" />
-              </button>
-            )}
+            <OverlayModeMenu
+              mode={settings.playerOverlayMode}
+              inlineStyle={settings.inlineStyle}
+              hideNativeCaptions={settings.inlineHideNativeCaptions}
+              positioningMode={positioningMode}
+              onUpdateSettings={onUpdateSettings}
+              onTogglePositioningMode={onTogglePositioningMode}
+              onOpenOptions={onOpenOptions}
+            />
             <button
               type="button"
               onClick={() => onUpdateSettings({ theme: NEXT_THEME[settings.theme] })}
               title={THEME_TITLE[settings.theme]}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08] transition-colors"
             >
               {themeIcon}
             </button>
@@ -395,8 +345,8 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               title="生词筛选设置"
               className={`p-1.5 rounded-lg transition-colors ${
                 showFilters
-                  ? 'text-indigo-600 bg-indigo-50 dark:text-indigo-300 dark:bg-indigo-500/15'
-                  : 'text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                  ? 'text-slate-900 bg-black/[0.07] dark:text-zinc-100 dark:bg-white/[0.1]'
+                  : 'text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08]'
               }`}
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -405,7 +355,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               type="button"
               onClick={() => onOpenOptions()}
               title="打开生词本与完整设置"
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08] transition-colors"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
@@ -413,12 +363,12 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
               type="button"
               onClick={() => onUpdateSettings({ sidebarCollapsed: !settings.sidebarCollapsed })}
               title={settings.sidebarCollapsed ? '展开面板' : '折叠面板'}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-black/[0.06] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.08] transition-colors"
             >
               {settings.sidebarCollapsed ? (
-                <ChevronDown className="w-4 h-4" />
+                <ChevronDown className="w-3.5 h-3.5" />
               ) : (
-                <ChevronUp className="w-4 h-4" />
+                <ChevronUp className="w-3.5 h-3.5" />
               )}
             </button>
           </div>
@@ -429,7 +379,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
           <div>
             {/* Expandable Quick Filter Drawer */}
             {showFilters && (
-              <div className="px-3.5 py-3 bg-slate-50/90 dark:bg-[#121215] border-b border-slate-200/70 dark:border-white/[0.07] space-y-2.5 animate-fade-in">
+              <div className="px-3.5 py-3 bg-black/[0.025] dark:bg-white/[0.025] border-b border-black/[0.06] dark:border-white/[0.07] space-y-2.5 animate-fade-in">
                 {/* Player Overlay Mode Quick Switch */}
                 <div className="pb-2.5 border-b border-slate-200/70 dark:border-white/[0.07] space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -493,7 +443,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           onChange={(e) =>
                             onUpdateSettings({ inlineHideNativeCaptions: e.target.checked })
                           }
-                          className="w-3.5 h-3.5 accent-violet-500 cursor-pointer"
+                          className="w-3.5 h-3.5 accent-slate-800 dark:accent-zinc-200 cursor-pointer"
                         />
                         <span>隐藏原生字幕</span>
                       </label>
@@ -504,7 +454,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onOpenOptions('appearance')}
-                      className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-50 text-violet-700 hover:bg-violet-100 dark:bg-violet-500/15 dark:text-violet-300 dark:hover:bg-violet-500/25 transition-colors"
+                      className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-medium bg-white text-slate-700 hover:bg-black/[0.05] dark:bg-white/[0.07] dark:text-zinc-200 dark:hover:bg-white/[0.12] transition-colors"
                     >
                       <Palette className="w-3 h-3" />
                       自定义卡片大小 / 颜色 / 透明度
@@ -552,10 +502,10 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           type="button"
                           onClick={() => onUpdateSettings({ levelPreset: opt.id })}
                           title={opt.desc}
-                          className={`px-2 py-1.5 rounded-lg text-[11.5px] font-medium border transition-all ${
+                          className={`px-2 py-1.5 rounded-lg text-[11.5px] font-medium transition-all ${
                             settings.levelPreset === opt.id
-                              ? 'bg-rose-500 text-white border-rose-500 shadow-sm'
-                              : 'bg-white text-slate-700 border-slate-200/80 hover:border-slate-300 dark:bg-[#1c1c22] dark:text-zinc-300 dark:border-white/[0.08] dark:hover:border-white/20'
+                              ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                              : 'bg-white text-slate-700 hover:bg-black/[0.04] dark:bg-[#212121] dark:text-zinc-300 dark:hover:bg-[#2a2a2a]'
                           }`}
                         >
                           {opt.shortLabel}
@@ -566,7 +516,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                       <div className="pt-1">
                         <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400 mb-1">
                           <span>过滤前 N 高频常用词</span>
-                          <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                          <span className="font-mono font-semibold text-slate-800 dark:text-zinc-100">
                             Top {settings.customFreqRank}
                           </span>
                         </div>
@@ -579,7 +529,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           onChange={(e) =>
                             onUpdateSettings({ customFreqRank: Number(e.target.value) })
                           }
-                          className="w-full accent-rose-500 cursor-pointer"
+                          className="w-full accent-slate-800 dark:accent-zinc-200 cursor-pointer"
                         />
                       </div>
                     )}
@@ -598,10 +548,10 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                               key={opt.tag}
                               type="button"
                               onClick={() => toggleExamWordlist(opt.tag)}
-                              className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium border transition-all ${
+                              className={`px-2.5 py-1 rounded-lg text-[11.5px] font-medium transition-all ${
                                 selected
-                                  ? 'bg-indigo-500 text-white border-indigo-500 shadow-sm'
-                                  : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 dark:bg-[#1c1c22] dark:text-zinc-300 dark:border-white/[0.08]'
+                                  ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                                  : 'bg-white text-slate-600 hover:bg-black/[0.04] dark:bg-[#212121] dark:text-zinc-300 dark:hover:bg-[#2a2a2a]'
                               }`}
                             >
                               {opt.label}
@@ -611,7 +561,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                       </div>
                     </div>
 
-                    <div className="pt-2 border-t border-slate-200/70 dark:border-white/[0.07] space-y-2">
+                    <div className="pt-2 border-t border-black/[0.06] dark:border-white/[0.07] space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
                           排除基础词汇（滤除低阶重叠词）
@@ -624,10 +574,10 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                             type="button"
                             onClick={() => onUpdateSettings({ wordlistExcludeLevel: opt.id })}
                             title={opt.desc}
-                            className={`px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-all ${
+                            className={`px-2 py-1.5 rounded-lg text-[11px] font-medium transition-all ${
                               settings.wordlistExcludeLevel === opt.id
-                                ? 'bg-rose-500 text-white border-rose-500 shadow-sm'
-                                : 'bg-white text-slate-700 border-slate-200/80 hover:border-slate-300 dark:bg-[#1c1c22] dark:text-zinc-300 dark:border-white/[0.08] dark:hover:border-white/20'
+                                ? 'bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+                                : 'bg-white text-slate-700 hover:bg-black/[0.04] dark:bg-[#212121] dark:text-zinc-300 dark:hover:bg-[#2a2a2a]'
                             }`}
                           >
                             {opt.shortLabel}
@@ -639,7 +589,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                         <div className="pt-0.5">
                           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400 mb-1">
                             <span>排除语料前 N 高频基础词</span>
-                            <span className="font-mono font-semibold text-rose-600 dark:text-rose-400">
+                            <span className="font-mono font-semibold text-slate-800 dark:text-zinc-100">
                               Top {settings.wordlistExcludeFreqRank}
                             </span>
                           </div>
@@ -654,7 +604,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                                 wordlistExcludeFreqRank: Number(e.target.value),
                               })
                             }
-                            className="w-full accent-rose-500 cursor-pointer"
+                            className="w-full accent-slate-800 dark:accent-zinc-200 cursor-pointer"
                           />
                         </div>
                       )}
@@ -663,7 +613,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                         settings.targetWordlists,
                         settings.wordlistExcludeLevel,
                       ) && (
-                        <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-500/25 rounded-lg px-2 py-1.5">
+                        <p className="text-[11px] leading-snug text-slate-600 dark:text-zinc-300 bg-black/[0.04] dark:bg-white/[0.06] rounded-lg px-2 py-1.5">
                           当前排除范围已覆盖全部所选目标词书，建议调低排除档位（如「排中高考」）或勾选更高阶词书。
                         </p>
                       )}
@@ -677,13 +627,13 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             {status === 'loading' && (
               <div className="p-4 space-y-2.5">
                 <div className="flex items-center gap-2 text-[12.5px] text-slate-500 dark:text-zinc-400">
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-slate-500 dark:text-zinc-400" />
                   <span>正在提取英文字幕并匹配离线词库…</span>
                 </div>
                 {[1, 2, 3].map((k) => (
                   <div
                     key={k}
-                    className="h-20 rounded-xl bg-slate-100 dark:bg-white/[0.05] animate-pulse"
+                    className="h-20 rounded-xl bg-white/80 dark:bg-white/[0.05] animate-pulse"
                   />
                 ))}
               </div>
@@ -719,7 +669,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                 <button
                   type="button"
                   onClick={onRefresh}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-semibold bg-rose-500 hover:bg-rose-600 text-white transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-[12px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 transition-colors"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   重新提取
@@ -731,7 +681,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
             {status === 'ready' && (
               <div>
                 {/* Segmented Tabs */}
-                <div className="px-3 pt-2.5 pb-2 border-b border-slate-100 dark:border-white/[0.06] flex items-center gap-1.5">
+                <div className="px-3 pt-2.5 pb-2 border-b border-black/[0.05] dark:border-white/[0.06] flex items-center gap-1.5">
                   {(
                     [
                       { id: 'preview', label: '看前生词', icon: BookOpen },
@@ -749,7 +699,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                         className={`flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 rounded-xl text-[12px] font-semibold transition-all ${
                           active
                             ? 'bg-slate-900 text-white shadow-sm dark:bg-white dark:text-zinc-950'
-                            : 'text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200'
+                            : 'text-slate-600 hover:bg-black/[0.05] dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200'
                         }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
@@ -761,7 +711,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
 
                 {/* Optional AI Notice Banner */}
                 {aiNotice && (
-                  <div className="mx-3 mt-2 px-2.5 py-1.5 rounded-lg text-[11.5px] bg-violet-50 text-violet-700 border border-violet-200/70 dark:bg-violet-500/15 dark:text-violet-200 dark:border-violet-500/25">
+                  <div className="mx-3 mt-2 px-2.5 py-1.5 rounded-lg text-[11.5px] bg-white text-slate-700 dark:bg-white/[0.06] dark:text-zinc-200">
                     {aiNotice}
                   </div>
                 )}
@@ -770,7 +720,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                 {activeTab === 'preview' && (
                   <div>
                     {/* Search + Sort + Optional AI Batch Button */}
-                    <div className="px-3 py-2 flex items-center gap-1.5 border-b border-slate-100 dark:border-white/[0.05]">
+                    <div className="px-3 py-2 flex items-center gap-1.5 border-b border-black/[0.05] dark:border-white/[0.06]">
                       <div className="relative flex-1">
                         <Search className="w-3.5 h-3.5 text-slate-400 dark:text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
                         <input
@@ -778,7 +728,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
                           placeholder="搜索本片生词或释义…"
-                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg text-[12px] bg-slate-100/90 dark:bg-white/[0.06] text-slate-800 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-transparent focus:border-rose-400/60 focus:outline-none"
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-lg text-[12px] bg-white dark:bg-white/[0.06] text-slate-800 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 border border-black/[0.06] dark:border-white/[0.08] focus:border-slate-400/70 dark:focus:border-white/25 focus:outline-none"
                         />
                       </div>
                       <select
@@ -787,7 +737,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           onUpdateSettings({ sortMode: e.target.value as SortMode })
                         }
                         title="排序方式"
-                        className="px-2 py-1.5 rounded-lg text-[11.5px] font-medium bg-slate-100/90 dark:bg-[#23232b] text-slate-700 dark:text-zinc-200 border border-slate-200/70 dark:border-white/10 focus:border-rose-400/60 focus:outline-none cursor-pointer"
+                        className="px-2 py-1.5 rounded-lg text-[11.5px] font-medium bg-white dark:bg-[#212121] text-slate-700 dark:text-zinc-200 border border-black/[0.06] dark:border-white/[0.08] focus:border-slate-400/70 dark:focus:border-white/25 focus:outline-none cursor-pointer"
                       >
                         <option
                           value="order"
@@ -814,7 +764,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           disabled={aiBatchLoading}
                           onClick={onAIExplainAll}
                           title="调用自定义 AI 批量结合原句做语境消歧（按视频缓存）"
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold bg-violet-600 hover:bg-violet-700 text-white shadow-sm disabled:opacity-50 shrink-0 transition-colors"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-950 disabled:opacity-50 shrink-0 transition-colors"
                         >
                           <Sparkles
                             className={`w-3.5 h-3.5 ${aiBatchLoading ? 'animate-spin' : ''}`}
@@ -835,29 +785,67 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => setShowFilters(true)}
-                            className="text-[12px] font-semibold text-rose-600 dark:text-rose-400 hover:underline"
+                            className="text-[12px] font-semibold text-slate-800 dark:text-zinc-200 hover:underline"
                           >
                             调低筛选门槛或切换目标考纲
                           </button>
                         )}
                       </div>
                     ) : (
-                      <div className="tl-scroll max-h-[480px] overflow-y-auto p-3 space-y-2.5">
-                        {filteredPreviewItems.map((item) => (
-                          <WordCard
-                            key={item.lemma}
-                            item={item}
-                            accent={settings.accent}
-                            isSaved={savedLemmas.has(item.lemma)}
-                            aiEnabled={aiEnabled}
-                            aiLoading={aiSingleLoadingLemma === item.lemma}
-                            onSeek={onSeek}
-                            onMarkKnown={onMarkKnown}
-                            onToggleSave={onToggleSave}
-                            onAIExplainSingle={onAIExplainSingle}
-                          />
-                        ))}
-                      </div>
+                      <>
+                        <div
+                          ref={previewListRef}
+                          className="tl-scroll max-h-[480px] overflow-y-auto p-3 space-y-2.5"
+                        >
+                          {paginatedPreviewItems.map((item) => (
+                            <WordCard
+                              key={item.lemma}
+                              item={item}
+                              accent={settings.accent}
+                              isSaved={savedLemmas.has(item.lemma)}
+                              aiEnabled={aiEnabled}
+                              aiLoading={aiSingleLoadingLemma === item.lemma}
+                              highlightVisuals={sentenceHighlightVisuals}
+                              onSeek={onSeek}
+                              onMarkKnown={onMarkKnown}
+                              onToggleSave={onToggleSave}
+                              onAIExplainSingle={onAIExplainSingle}
+                            />
+                          ))}
+                        </div>
+
+                        {/* Pagination Bar */}
+                        <div className="px-3 py-2 border-t border-black/[0.05] dark:border-white/[0.06] flex items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-zinc-400">
+                          <span className="tabular-nums">
+                            共 {filteredPreviewItems.length} 词
+                          </span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={currentPreviewPage <= 1}
+                              onClick={() => goToPreviewPage(currentPreviewPage - 1)}
+                              title="上一页"
+                              aria-label="上一页"
+                              className="p-1 rounded-md text-slate-600 hover:bg-black/[0.06] disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="px-1.5 font-medium tabular-nums text-slate-700 dark:text-zinc-200">
+                              第 {currentPreviewPage} / {previewTotalPages} 页
+                            </span>
+                            <button
+                              type="button"
+                              disabled={currentPreviewPage >= previewTotalPages}
+                              onClick={() => goToPreviewPage(currentPreviewPage + 1)}
+                              title="下一页"
+                              aria-label="下一页"
+                              className="p-1 rounded-md text-slate-600 hover:bg-black/[0.06] disabled:opacity-35 disabled:pointer-events-none dark:text-zinc-300 dark:hover:bg-white/[0.08] transition-colors"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
                 )}
@@ -896,6 +884,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                                   isUpcoming={isUpcoming}
                                   aiEnabled={aiEnabled}
                                   aiLoading={aiSingleLoadingLemma === item.lemma}
+                                  highlightVisuals={sentenceHighlightVisuals}
                                   onSeek={onSeek}
                                   onMarkKnown={onMarkKnown}
                                   onToggleSave={onToggleSave}
@@ -927,6 +916,7 @@ export const SidebarPanel: React.FC<SidebarPanelProps> = ({
                     items={items}
                     accent={settings.accent}
                     savedLemmas={savedLemmas}
+                    highlightVisuals={sentenceHighlightVisuals}
                     onMarkKnown={onMarkKnown}
                     onToggleSave={(it) => onToggleSave(it)}
                     onSeek={onSeek}
