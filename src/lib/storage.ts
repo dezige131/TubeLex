@@ -543,7 +543,7 @@ export async function createBackupPayload(): Promise<BackupPayload> {
   ]);
   // 接口地址可能包含鉴权参数，连接信息仅限当前设备。
   return {
-    schemaVersion: 2, exportedAt: new Date().toISOString(),
+    exportedAt: new Date().toISOString(),
     settings: { ...settings, ai: { enabled: false, baseUrl: '', model: settings.ai.model } },
     knownWords: Array.from(knownSet).sort(), savedWords, learning,
   };

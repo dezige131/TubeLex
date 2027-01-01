@@ -35,7 +35,7 @@ def export():
     raw = download.value.path().read_text(encoding='utf-8-sig')
     assert 'test-sentinel' not in raw and 'test.invalid' not in raw
     payload = json.loads(raw)
-    assert payload['schemaVersion'] == 2
+    assert 'schemaVersion' not in payload
     return payload
 
 
@@ -59,12 +59,12 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as
         tubelex_settings_v1: {ai: {enabled:false, apiKey:'test-sentinel', baseUrl:'https://test.invalid', model:'demo'}}
     })""")
     empty = export()
-    assert empty['settings']['floatingScale'] == 100
-    incoming = dict(empty, settings={**empty['settings'], 'theme': 'dark', 'floatingScale': 125}, knownWords=['apple'], savedWords=[
+    assert empty['settings']['leadMs'] == 400
+    incoming = dict(empty, settings={**empty['settings'], 'theme': 'dark', 'leadMs': 600}, knownWords=['apple'], savedWords=[
         dict(lemma='figure out', savedAt=1000, translation='弄明白', videoId='sample',
              videoTitle='Practice', sentence='I figured it out.', timestampSec=15)])
-    upload(dict(incoming, schemaVersion=1))
-    page.get_by_text('不支持此备份格式', exact=False).wait_for()
+    upload({'unexpected': True})
+    page.get_by_text('备份数据不完整或无效', exact=False).wait_for()
     assert not page.get_by_text('合并并恢复').count()
     assert not page.get_by_text('预览副本', exact=True).count()
     unchanged = export()
@@ -73,7 +73,7 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as
     upload(incoming)
     restore()
     saved = export()
-    assert saved['settings']['floatingScale'] == 125
+    assert saved['settings']['leadMs'] == 600
     assert saved['settings']['theme'] == 'dark' and saved['knownWords'] == ['apple']
     assert saved['savedWords'][0]['contexts'][0]['videoId'] == 'sample'
     saved['learning']['events'] = [dict(id='example', at=1734870000000, lemma='figure out', action='good')]

@@ -119,10 +119,8 @@ function settings(x: unknown): x is UserSettings {
 }
 
 export function checkBackup(x: unknown): asserts x is BackupPayload {
-  if (!object(x) || x.schemaVersion !== 2) {
-    throw new Error('不支持此备份格式，未更改本机记录');
-  }
   if (
+    !object(x) ||
     !settings(x.settings) ||
     !Array.isArray(x.knownWords) ||
     !x.knownWords.every(word) ||

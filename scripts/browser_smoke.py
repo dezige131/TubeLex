@@ -213,7 +213,6 @@ with TemporaryDirectory(ignore_cleanup_errors=True) as tmp, sync_playwright() as
         assert 'test-sentinel' not in raw and 'test.invalid' not in raw
         return json.loads(raw)
     saved=backup()
-    assert saved['schemaVersion']==2
     actions=[e['action'] for e in saved['learning']['events']]
     assert all(actions.count(a)==1 for a in ['again','good','master','unmaster']),actions
     def upload(payload):

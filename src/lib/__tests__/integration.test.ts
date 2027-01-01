@@ -28,7 +28,6 @@ const initial = {
 };
 const original = normalizeSavedWordRecord(initial);
 const backup: BackupPayload = {
-  schemaVersion: 2,
   exportedAt: new Date().toISOString(),
   settings: DEFAULT_SETTINGS,
   knownWords: ['apple'],
@@ -37,10 +36,10 @@ const backup: BackupPayload = {
 };
 
 describe('备份、合并与语境', () => {
-  it('only accepts the current backup format even when all data is present', () => {
+  it('accepts valid backup payloads and rejects non-object inputs', () => {
     expect(() => checkBackup(backup)).not.toThrow();
-    for (const schemaVersion of [1, 3, '2', undefined]) {
-      expect(() => checkBackup({ ...backup, schemaVersion })).toThrow('不支持此备份格式');
+    for (const invalid of [null, undefined, [], 'backup', 123, {}]) {
+      expect(() => checkBackup(invalid)).toThrow('备份数据不完整或无效');
     }
   });
 
